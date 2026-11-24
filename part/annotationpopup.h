@@ -52,6 +52,7 @@ public:
     QList<Okular::Annotation *> pasteClipboardImageToPage(int pageNumber, const Okular::NormalizedPoint *targetPoint = nullptr);
 
     static bool clipboardHasAnnotations();
+    static bool clipboardHasImage();
 
 Q_SIGNALS:
     void openAnnotationWindow(Okular::Annotation *annotation, int pageNumber);

@@ -2650,19 +2650,27 @@ bool Document::duplicatePages(const QList<int> &indices)
         return false;
     }
 
-    // Process descending so insertions do not shift the remaining originals.
+    // Clone from the original page list and insert in descending order so
+    // every copy stays immediately after its source page.
     QList<int> sorted = indexSet.values();
     std::sort(sorted.begin(), sorted.end(), std::greater<int>());
 
-    bool ok = true;
+    const QList<Page *> before = d->m_pagesVector;
+    QList<Page *> after = before;
+    QList<Page *> copies;
+    copies.reserve(sorted.size());
     for (const int index : std::as_const(sorted)) {
-        Page *copy = d->m_pagesVector[index]->clone();
-        if (!copy || !insertPage(index + 1, copy)) {
-            ok = false;
-            break;
+        Page *copy = before.at(index)->clone();
+        if (!copy) {
+            qDeleteAll(copies);
+            return false;
         }
+        copies.append(copy);
+        after.insert(index + 1, copy);
     }
-    return ok;
+
+    d->m_undoStack->push(new PageStructureCommand(d, before, after, i18np("duplicate page", "duplicate %1 pages", sorted.size())));
+    return true;
 }
 
 int DocumentPrivate::findFieldPageNumber(Okular::FormField *field)
@@ -4117,6 +4125,34 @@ void Document::modifyPageAnnotationProperties(int page, Annotation *annotation)
     QUndoCommand *uc = new Okular::ModifyAnnotationPropertiesCommand(d, annotation, page, prevProps, annotation->getAnnotationPropertiesDomNode());
     d->m_undoStack->push(uc);
     d->m_prevPropsOfAnnotBeingModified.clear();
+}
+
+void Document::modifyPageAnnotationPropertiesBatch(int page, const QList<Annotation *> &annotations, const QList<QDomNode> &previousProperties)
+{
+    if (annotations.isEmpty()) {
+        return;
+    }
+    if (annotations.size() != previousProperties.size()) {
+        qCCritical(OkularCoreDebug) << "Document::modifyPageAnnotationPropertiesBatch requires one previous-properties node per annotation";
+        return;
+    }
+    const Page *targetPage = d->m_pagesVector.value(page, nullptr);
+    if (!targetPage) {
+        qCCritical(OkularCoreDebug) << "Document::modifyPageAnnotationPropertiesBatch received an invalid page" << page;
+        return;
+    }
+
+    QList<ModifyAnnotationsPropertiesCommand::Change> changes;
+    changes.reserve(annotations.size());
+    for (qsizetype i = 0; i < annotations.size(); ++i) {
+        Annotation *annotation = annotations.at(i);
+        if (!annotation || !targetPage->annotations().contains(annotation)) {
+            qCCritical(OkularCoreDebug) << "Document::modifyPageAnnotationPropertiesBatch received an annotation not on page" << page;
+            return;
+        }
+        changes.append({annotation, previousProperties.at(i), annotation->getAnnotationPropertiesDomNode()});
+    }
+    d->m_undoStack->push(new ModifyAnnotationsPropertiesCommand(d, page, changes));
 }
 
 void Document::translatePageAnnotation(int page, Annotation *annotation, const NormalizedPoint &delta)

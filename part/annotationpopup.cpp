@@ -536,6 +536,11 @@ bool AnnotationPopup::clipboardHasAnnotations()
     return mimeData && mimeData->hasFormat(QLatin1String(annotationClipboardMimeType));
 }
 
+bool AnnotationPopup::clipboardHasImage()
+{
+    return clipboardContainsImageFormat(QApplication::clipboard()->mimeData());
+}
+
 void AnnotationPopup::doRemovePageAnnotation(AnnotPagePair pair)
 {
     if (pair.pageNumber != -1) {

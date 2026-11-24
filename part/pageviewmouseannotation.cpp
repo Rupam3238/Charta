@@ -339,6 +339,78 @@ static QPainterPath annotationLassoGeometry(const Okular::Annotation *annotation
     return geometry;
 }
 
+static bool inkIntersectsLasso(const Okular::InkAnnotation *ink, PageViewItem *pageViewItem, const QPainterPath &region, const QRectF &regionBounds)
+{
+    const double width = pageViewItem->uncroppedWidth();
+    const double height = pageViewItem->uncroppedHeight();
+    const double pageWidth = pageViewItem->page()->width();
+    const auto paths = ink->transformedInkPaths();
+    const auto pressures = ink->sessionPressures();
+    const qreal pressureStrokeWidth = ink->sessionPressureStrokeWidth() > 0.0 ? ink->sessionPressureStrokeWidth() : ink->style().width();
+    qreal maximumStrokeWidth = qMax<qreal>(1.0, ink->style().width() * width / pageWidth);
+    for (const auto &pressurePath : pressures) {
+        for (const qreal pressure : pressurePath) {
+            maximumStrokeWidth = qMax(maximumStrokeWidth, pressure * pressureStrokeWidth * width / pageWidth);
+        }
+    }
+
+    const QRectF annotationBounds(Okular::AnnotationUtils::annotationGeometry(ink, width, height).normalized());
+    if (!annotationBounds.adjusted(-maximumStrokeWidth, -maximumStrokeWidth, maximumStrokeWidth, maximumStrokeWidth).intersects(regionBounds)) {
+        return false;
+    }
+
+    for (qsizetype pathIndex = 0; pathIndex < paths.size(); ++pathIndex) {
+        const auto &points = paths.at(pathIndex);
+        if (points.isEmpty()) {
+            continue;
+        }
+        if (points.size() == 1) {
+            const QPointF point = annotationPagePoint(points.constFirst(), width, height);
+            QPainterPath dot;
+            dot.addEllipse(point, maximumStrokeWidth / 2.0, maximumStrokeWidth / 2.0);
+            if (region.intersects(dot)) {
+                return true;
+            }
+            continue;
+        }
+
+        const auto pressurePath = pressures.value(pathIndex);
+        if (pressurePath.size() == points.size() && pressurePath.size() > 1) {
+            for (qsizetype pointIndex = 1; pointIndex < points.size(); ++pointIndex) {
+                const QPointF start = annotationPagePoint(points.at(pointIndex - 1), width, height);
+                const QPointF end = annotationPagePoint(points.at(pointIndex), width, height);
+                const qreal segmentWidth = qMax<qreal>(0.5, pressurePath.at(pointIndex) * pressureStrokeWidth * width / pageWidth);
+                if (!QRectF(start, end).normalized().adjusted(-segmentWidth / 2.0, -segmentWidth / 2.0, segmentWidth / 2.0, segmentWidth / 2.0).intersects(regionBounds)) {
+                    continue;
+                }
+                QPainterPath segment;
+                segment.moveTo(start);
+                segment.lineTo(end);
+                QPainterPathStroker stroker;
+                stroker.setWidth(segmentWidth);
+                stroker.setCapStyle(Qt::RoundCap);
+                if (region.intersects(stroker.createStroke(segment))) {
+                    return true;
+                }
+            }
+        } else {
+            QPainterPath centerline;
+            centerline.moveTo(annotationPagePoint(points.constFirst(), width, height));
+            for (qsizetype pointIndex = 1; pointIndex < points.size(); ++pointIndex) {
+                centerline.lineTo(annotationPagePoint(points.at(pointIndex), width, height));
+            }
+            QPainterPathStroker stroker;
+            stroker.setWidth(maximumStrokeWidth);
+            stroker.setCapStyle(Qt::RoundCap);
+            stroker.setJoinStyle(Qt::RoundJoin);
+            if (region.intersects(stroker.createStroke(centerline))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool AnnotationDescription::isValid() const
 {
     return (annotation != nullptr);
@@ -734,11 +806,14 @@ void MouseAnnotation::selectAnnotationsInLasso(PageViewItem *pageViewItem, const
     QPainterPathStroker boundaryStroker;
     boundaryStroker.setWidth(1.5);
     region = region.united(boundaryStroker.createStroke(region));
+    const QRectF regionBounds = region.boundingRect();
 
     QList<AnnotationDescription> selected;
     for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
-        const QPainterPath geometry = annotationLassoGeometry(annotation, pageViewItem);
-        if (region.intersects(geometry)) {
+        const bool intersects = annotation->subType() == Okular::Annotation::AInk
+            ? inkIntersectsLasso(static_cast<const Okular::InkAnnotation *>(annotation), pageViewItem, region, regionBounds)
+            : region.intersects(annotationLassoGeometry(annotation, pageViewItem));
+        if (intersects) {
             AnnotationDescription description;
             description.annotation = annotation;
             description.pageViewItem = pageViewItem;
@@ -1613,9 +1688,23 @@ Okular::AnnotationFrame MouseAnnotation::frameAfterResize(const QPointF &localMo
     const QPointF pageCenter(m_resizeStartFrame.center.x * pageWidth, m_resizeStartFrame.center.y * pageHeight);
 
     Okular::AnnotationFrame target;
-    target.center = Okular::NormalizedPoint((pageCenter.x() + rotatedCenter.x()) / pageWidth, (pageCenter.y() + rotatedCenter.y()) / pageHeight);
     target.size = QSizeF(targetWidth / pageWidth, targetHeight / pageHeight);
     target.rotation = m_resizeStartFrame.rotation;
+    const double cosAngle = std::abs(std::cos(target.rotation));
+    const double sinAngle = std::abs(std::sin(target.rotation));
+    double halfWidth = targetWidth / 2.0;
+    double halfHeight = targetHeight / 2.0;
+    const double scale = qMin(1.0,
+                             qMin(pageWidth / (2.0 * (cosAngle * halfWidth + sinAngle * halfHeight)),
+                                  pageHeight / (2.0 * (sinAngle * halfWidth + cosAngle * halfHeight))));
+    target.size *= scale;
+    halfWidth *= scale;
+    halfHeight *= scale;
+    const double extentX = cosAngle * halfWidth + sinAngle * halfHeight;
+    const double extentY = sinAngle * halfWidth + cosAngle * halfHeight;
+    const double centerPageX = qBound(extentX, pageCenter.x() + rotatedCenter.x(), pageWidth - extentX);
+    const double centerPageY = qBound(extentY, pageCenter.y() + rotatedCenter.y(), pageHeight - extentY);
+    target.center = Okular::NormalizedPoint(centerPageX / pageWidth, centerPageY / pageHeight);
     return target;
 }
 

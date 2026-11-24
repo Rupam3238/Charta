@@ -165,6 +165,32 @@ class PageViewPrivate
 public:
     explicit PageViewPrivate(PageView *qq);
 
+    void clearAnnotationSelectionPath()
+    {
+        annotationSelectionPath.clear();
+        annotationSelectionPaintPath = QPainterPath();
+        annotationSelectionPathBounds = {};
+    }
+
+    bool appendAnnotationSelectionPoint(const QPointF &point)
+    {
+        if (!annotationSelectionPath.isEmpty() && QLineF(annotationSelectionPath.constLast(), point).length() < 2.0) {
+            return false;
+        }
+        if (annotationSelectionPath.isEmpty()) {
+            annotationSelectionPaintPath.moveTo(point);
+            annotationSelectionPathBounds = QRectF(point, point);
+        } else {
+            annotationSelectionPaintPath.lineTo(point);
+            annotationSelectionPathBounds.setLeft(qMin(annotationSelectionPathBounds.left(), point.x()));
+            annotationSelectionPathBounds.setRight(qMax(annotationSelectionPathBounds.right(), point.x()));
+            annotationSelectionPathBounds.setTop(qMin(annotationSelectionPathBounds.top(), point.y()));
+            annotationSelectionPathBounds.setBottom(qMax(annotationSelectionPathBounds.bottom(), point.y()));
+        }
+        annotationSelectionPath.append(point);
+        return true;
+    }
+
     FormWidgetsController *formWidgetsController();
 #if HAVE_SPEECH
     OkularTTS *tts();
@@ -198,6 +224,8 @@ public:
     QPoint annotationSelectionStart;
     QPoint annotationSelectionEnd;
     QPolygonF annotationSelectionPath;
+    QPainterPath annotationSelectionPaintPath;
+    QRectF annotationSelectionPathBounds;
     int mouseMode = 0;
     MouseAnnotation *mouseAnnotation = nullptr;
     QFrame *annotationSelectionPanel = nullptr;
@@ -2107,15 +2135,10 @@ void PageView::paintEvent(QPaintEvent *pe)
         if (d->annotationSelectionPath.size() < 2) {
             return;
         }
-        QPainterPath path;
-        path.moveTo(d->annotationSelectionPath.constFirst());
-        for (qsizetype index = 1; index < d->annotationSelectionPath.size(); ++index) {
-            path.lineTo(d->annotationSelectionPath.at(index));
-        }
         painter.save();
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(palette().color(QPalette::Active, QPalette::Highlight), 1.5, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(path);
+        painter.drawPath(d->annotationSelectionPaintPath);
         painter.restore();
     };
 
@@ -2307,28 +2330,6 @@ void PageView::keyPressEvent(QKeyEvent *e)
     // move/scroll page by using keys
     // When the shift key is held down, scroll ten times faster
     int stepsize = (e->modifiers() & Qt::ShiftModifier) ? 10 : 1;
-    const auto setArrowNavigationViewport = [this](int targetPage) {
-        if (targetPage < 0 || targetPage >= static_cast<int>(d->document->pages())) {
-            return;
-        }
-
-        double normalizedX = 0.5;
-        double normalizedY = 0.5;
-        const int currentPage = d->document->currentPage();
-        const auto currentItem = std::find_if(d->items.cbegin(), d->items.cend(), [currentPage](const PageViewItem *item) { return item->pageNumber() == currentPage; });
-        if (currentItem != d->items.cend() && (*currentItem)->uncroppedWidth() > 0 && (*currentItem)->uncroppedHeight() > 0) {
-            const QPoint viewportCenter = contentAreaPoint(viewport()->rect().center());
-            normalizedX = qBound(0.0, (*currentItem)->absToPageX(viewportCenter.x()), 1.0);
-            normalizedY = qBound(0.0, (*currentItem)->absToPageY(viewportCenter.y()), 1.0);
-        }
-
-        Okular::DocumentViewport viewport(targetPage);
-        viewport.rePos.enabled = true;
-        viewport.rePos.normalizedX = normalizedX;
-        viewport.rePos.normalizedY = normalizedY;
-        viewport.rePos.pos = Okular::DocumentViewport::Center;
-        d->document->setViewport(viewport);
-    };
     switch (e->key()) {
     case Qt::Key_J:
     case Qt::Key_Down:
@@ -2354,11 +2355,7 @@ void PageView::keyPressEvent(QKeyEvent *e)
         if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Single || horizontalScrollBar()->maximum() == 0) {
             // in single-page view, left/right keys should navigate between pages instead of panning across the page
             int next_page = d->document->currentPage() - 1;
-            if (e->key() == Qt::Key_Left) {
-                setArrowNavigationViewport(next_page);
-            } else {
-                d->document->setViewportPage(next_page);
-            }
+            d->document->setViewportPage(next_page);
         } else {
             d->scroller->scrollTo(d->scroller->finalPosition() + QPoint(-stepsize * horizontalScrollBar()->singleStep(), 0), d->currentShortScrollDuration);
         }
@@ -2368,23 +2365,19 @@ void PageView::keyPressEvent(QKeyEvent *e)
         if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Single || horizontalScrollBar()->maximum() == 0) {
             // in single-page view, left/right keys should navigate between pages instead of panning across the page
             int next_page = d->document->currentPage() + 1;
-            if (e->key() == Qt::Key_Right) {
-                setArrowNavigationViewport(next_page);
-            } else {
-                d->document->setViewportPage(next_page);
-            }
+            d->document->setViewportPage(next_page);
         } else {
             d->scroller->scrollTo(d->scroller->finalPosition() + QPoint(stepsize * horizontalScrollBar()->singleStep(), 0), d->currentShortScrollDuration);
         }
         break;
     case Qt::Key_Escape:
         if (d->annotationSelectionDragging) {
-            const QRect marquee = (d->annotationSelectionLassoMode ? d->annotationSelectionPath.boundingRect().toAlignedRect()
+            const QRect marquee = (d->annotationSelectionLassoMode ? d->annotationSelectionPathBounds.toAlignedRect()
                                                                    : QRect(d->annotationSelectionStart, d->annotationSelectionEnd).normalized())
                                       .adjusted(-2, -2, 2, 2);
             d->annotationSelectionDragging = false;
             d->annotationSelectionItem = nullptr;
-            d->annotationSelectionPath.clear();
+            d->clearAnnotationSelectionPath();
             d->mouseAnnotation->selectAnnotationsInRect(nullptr, {});
             viewport()->update(marquee.translated(-contentAreaPosition()));
         }
@@ -2572,15 +2565,13 @@ void PageView::mouseMoveEvent(QMouseEvent *e)
 
     PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
     if (d->annotationSelectionMode && d->annotationSelectionDragging) {
-        const QRect oldSelection = d->annotationSelectionLassoMode ? d->annotationSelectionPath.boundingRect().toAlignedRect()
+        const QRect oldSelection = d->annotationSelectionLassoMode ? d->annotationSelectionPathBounds.toAlignedRect()
                                                                     : QRect(d->annotationSelectionStart, d->annotationSelectionEnd).normalized();
         d->annotationSelectionEnd = eventPos;
         if (d->annotationSelectionLassoMode) {
-            if (d->annotationSelectionPath.isEmpty() || QLineF(d->annotationSelectionPath.constLast(), eventPos).length() >= 2.0) {
-                d->annotationSelectionPath.append(eventPos);
-            }
+            d->appendAnnotationSelectionPoint(eventPos);
         }
-        const QRect newSelection = d->annotationSelectionLassoMode ? d->annotationSelectionPath.boundingRect().toAlignedRect()
+        const QRect newSelection = d->annotationSelectionLassoMode ? d->annotationSelectionPathBounds.toAlignedRect()
                                                                     : QRect(d->annotationSelectionStart, d->annotationSelectionEnd).normalized();
         viewport()->update((oldSelection | newSelection).adjusted(-2, -2, 2, 2).translated(-contentAreaPosition()));
         if (d->temporaryRightButtonSelection && d->annotationSelectionItem && !d->annotationSelectionLassoMode) {
@@ -2647,9 +2638,10 @@ void PageView::mouseMoveEvent(QMouseEvent *e)
                     d->annotationSelectionItem = selectionPage;
                     d->annotationSelectionStart = startPos;
                     d->annotationSelectionEnd = eventPos;
-                    d->annotationSelectionPath.clear();
+                    d->clearAnnotationSelectionPath();
                     if (d->annotationSelectionLassoMode) {
-                        d->annotationSelectionPath << startPos << eventPos;
+                        d->appendAnnotationSelectionPoint(startPos);
+                        d->appendAnnotationSelectionPoint(eventPos);
                     }
                     d->scroller->stop();
                     updateAnnotationSelectionPanel();
@@ -2770,9 +2762,9 @@ void PageView::mousePressEvent(QMouseEvent *e)
                 d->annotationSelectionItem = pageItem;
                 d->annotationSelectionStart = eventPos;
                 d->annotationSelectionEnd = eventPos;
-                d->annotationSelectionPath.clear();
+                d->clearAnnotationSelectionPath();
                 if (d->annotationSelectionLassoMode) {
-                    d->annotationSelectionPath << eventPos;
+                    d->appendAnnotationSelectionPoint(eventPos);
                 }
                 d->scroller->stop();
             }
@@ -2960,12 +2952,10 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
         if (selectionButton) {
             if (d->annotationSelectionDragging && d->annotationSelectionItem) {
                 if (d->annotationSelectionLassoMode) {
-                    if (d->annotationSelectionPath.isEmpty() || QLineF(d->annotationSelectionPath.constLast(), eventPos).length() >= 2.0) {
-                        d->annotationSelectionPath.append(eventPos);
-                    }
+                    d->appendAnnotationSelectionPoint(eventPos);
                     if (d->annotationSelectionPath.size() >= 3
-                        && d->annotationSelectionPath.boundingRect().width() >= 20.0
-                        && d->annotationSelectionPath.boundingRect().height() >= 20.0) {
+                        && d->annotationSelectionPathBounds.width() >= 20.0
+                        && d->annotationSelectionPathBounds.height() >= 20.0) {
                         QPolygonF pagePath;
                         const QPoint pageOrigin = d->annotationSelectionItem->uncroppedGeometry().topLeft();
                         for (const QPointF &point : std::as_const(d->annotationSelectionPath)) {
@@ -2985,12 +2975,12 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
                     d->mouseAnnotation->selectAnnotationsInRect(nullptr, {});
                 }
                 updateAnnotationSelectionPanel();
-                const QRect repaintRect = (d->annotationSelectionLassoMode ? d->annotationSelectionPath.boundingRect().toAlignedRect()
+                const QRect repaintRect = (d->annotationSelectionLassoMode ? d->annotationSelectionPathBounds.toAlignedRect()
                                                                             : QRect(d->annotationSelectionStart, eventPos).normalized())
                                               .adjusted(-2, -2, 2, 2);
                 d->annotationSelectionDragging = false;
                 d->annotationSelectionItem = nullptr;
-                d->annotationSelectionPath.clear();
+                d->clearAnnotationSelectionPath();
                 viewport()->update(repaintRect.translated(-contentAreaPosition()));
             }
         }
@@ -4221,10 +4211,10 @@ void PageView::setAnnotationSelectionMode(bool enabled)
 void PageView::setAnnotationSelectionMode(bool enabled, bool lassoMode)
 {
     if (d->annotationSelectionMode && !enabled) {
-        const QRect oldLassoBounds = d->annotationSelectionPath.boundingRect().toAlignedRect().adjusted(-2, -2, 2, 2);
+        const QRect oldLassoBounds = d->annotationSelectionPathBounds.toAlignedRect().adjusted(-2, -2, 2, 2);
         d->annotationSelectionDragging = false;
         d->annotationSelectionItem = nullptr;
-        d->annotationSelectionPath.clear();
+        d->clearAnnotationSelectionPath();
         // the selection survives a tool change: it is cleared by a click outside of it
         if (oldLassoBounds.isValid()) {
             viewport()->update(oldLassoBounds.translated(-contentAreaPosition()));

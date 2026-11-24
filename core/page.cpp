@@ -44,6 +44,7 @@
 #include "utils_p.h"
 
 #include <limits>
+#include <algorithm>
 
 #ifdef PAGE_PROFILE
 #include <QTime>
@@ -357,8 +358,67 @@ void synchronizeAnnotationObjectRects(QList<ObjectRect *> &rects, const QList<An
 }
 }
 
+QList<Annotation *> PagePrivate::annotationsInRect(const NormalizedRect &rect) const
+{
+    static constexpr int gridSize = 16;
+    if (m_annotationSpatialIndexDirty || m_annotationSpatialIndexGeneration != m_annotationGeneration || m_annotationSpatialIndexRotation != m_rotation) {
+        m_annotationSpatialIndex.clear();
+        m_annotationSpatialIndexWide.clear();
+        m_annotationSpatialIndexOrder.clear();
+        for (qsizetype index = 0; index < m_page->m_annotations.size(); ++index) {
+            Annotation *annotation = m_page->m_annotations.at(index);
+            m_annotationSpatialIndexOrder.insert(annotation, index);
+            const NormalizedRect bounds = annotation->transformedBoundingRectangle();
+            if (bounds.right < 0.0 || bounds.left > 1.0 || bounds.bottom < 0.0 || bounds.top > 1.0) {
+                continue;
+            }
+            const int left = qBound(0, static_cast<int>(bounds.left * gridSize), gridSize - 1);
+            const int right = qBound(0, static_cast<int>(bounds.right * gridSize), gridSize - 1);
+            const int top = qBound(0, static_cast<int>(bounds.top * gridSize), gridSize - 1);
+            const int bottom = qBound(0, static_cast<int>(bounds.bottom * gridSize), gridSize - 1);
+            if ((right - left + 1) * (bottom - top + 1) > 64) {
+                m_annotationSpatialIndexWide.append(annotation);
+                continue;
+            }
+            for (int y = top; y <= bottom; ++y) {
+                for (int x = left; x <= right; ++x) {
+                    m_annotationSpatialIndex[y * gridSize + x].append(annotation);
+                }
+            }
+        }
+        m_annotationSpatialIndexGeneration = m_annotationGeneration;
+        m_annotationSpatialIndexRotation = m_rotation;
+        m_annotationSpatialIndexDirty = false;
+    }
+
+    QSet<Annotation *> candidates;
+    for (Annotation *annotation : m_annotationSpatialIndexWide) {
+        candidates.insert(annotation);
+    }
+    if (rect.right >= 0.0 && rect.left <= 1.0 && rect.bottom >= 0.0 && rect.top <= 1.0) {
+        const int left = qBound(0, static_cast<int>(rect.left * gridSize), gridSize - 1);
+        const int right = qBound(0, static_cast<int>(rect.right * gridSize), gridSize - 1);
+        const int top = qBound(0, static_cast<int>(rect.top * gridSize), gridSize - 1);
+        const int bottom = qBound(0, static_cast<int>(rect.bottom * gridSize), gridSize - 1);
+        for (int y = top; y <= bottom; ++y) {
+            for (int x = left; x <= right; ++x) {
+                for (Annotation *annotation : m_annotationSpatialIndex.value(y * gridSize + x)) {
+                    candidates.insert(annotation);
+                }
+            }
+        }
+    }
+
+    QList<Annotation *> result = candidates.values();
+    std::sort(result.begin(), result.end(), [this](Annotation *left, Annotation *right) {
+        return m_annotationSpatialIndexOrder.value(left) < m_annotationSpatialIndexOrder.value(right);
+    });
+    return result;
+}
+
 void PagePrivate::addAnnotation(Annotation *annotation, bool isLastAnnotationChild, int index)
 {
+    m_annotationSpatialIndexDirty = true;
     annotation->d_ptr->m_page = this;
     const int insertIndex = index < 0 ? m_page->m_annotations.size() : qBound(0, index, m_page->m_annotations.size());
     m_page->m_annotations.insert(insertIndex, annotation);
@@ -1028,6 +1088,7 @@ void Page::moveAnnotation(Annotation *annotation, int index)
         return;
     }
 
+    d->m_annotationSpatialIndexDirty = true;
     m_annotations.move(currentIndex, targetIndex);
     synchronizeAnnotationObjectRects(m_rects, m_annotations);
 }
@@ -1039,6 +1100,7 @@ bool Page::removeAnnotation(Annotation *annotation)
     }
 
     Annotation *potentialParent = annotation->previousAnnotation();
+    d->m_annotationSpatialIndexDirty = true;
     for (Annotation *potentialChild : std::as_const(m_annotations)) {
         if (potentialChild->previousAnnotation() == annotation) {
             potentialChild->setPreviousAnnotation(potentialParent);

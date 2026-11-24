@@ -24,6 +24,7 @@ private Q_SLOTS:
     void init();
     void cleanup();
     void testModifyAnnotationProperties();
+    void testModifyAnnotationPropertiesBatch();
     void testModifyDefaultAnnotationProperties();
     void testModifyAnnotationPropertiesWithRotation_Bug318828();
 
@@ -130,6 +131,32 @@ void ModifyAnnotationPropertiesTest::testModifyDefaultAnnotationProperties()
     m_document->undo();
     QCOMPARE(1.0, m_annot1->style().opacity());
     QCOMPARE(origLine1Xml, TestingUtils::getAnnotationXml(m_annot1));
+}
+
+void ModifyAnnotationPropertiesTest::testModifyAnnotationPropertiesBatch()
+{
+    auto *annot2 = new Okular::TextAnnotation();
+    annot2->setBoundingRectangle(Okular::NormalizedRect(0.2, 0.2, 0.3, 0.3));
+    annot2->style().setColor(Qt::blue);
+    m_document->addPageAnnotation(0, annot2);
+
+    const QColor originalColor1 = m_annot1->style().color();
+    const QColor originalColor2 = annot2->style().color();
+    const QList<QDomNode> previousProperties = {m_annot1->getAnnotationPropertiesDomNode(), annot2->getAnnotationPropertiesDomNode()};
+
+    m_annot1->style().setColor(Qt::green);
+    annot2->style().setColor(Qt::green);
+    m_document->modifyPageAnnotationPropertiesBatch(0, {m_annot1, annot2}, previousProperties);
+    QCOMPARE(m_annot1->style().color(), QColor(Qt::green));
+    QCOMPARE(annot2->style().color(), QColor(Qt::green));
+
+    m_document->undo();
+    QCOMPARE(m_annot1->style().color(), originalColor1);
+    QCOMPARE(annot2->style().color(), originalColor2);
+
+    m_document->redo();
+    QCOMPARE(m_annot1->style().color(), QColor(Qt::green));
+    QCOMPARE(annot2->style().color(), QColor(Qt::green));
 }
 
 void ModifyAnnotationPropertiesTest::testModifyAnnotationPropertiesWithRotation_Bug318828()

@@ -1362,6 +1362,9 @@ void Part::setupActions()
     m_pasteAnnotation = ac->addAction(QStringLiteral("annotation_paste"));
     m_pasteAnnotation->setText(i18n("Paste Annotation"));
     m_pasteAnnotation->setIcon(QIcon::fromTheme(QStringLiteral("edit-paste")));
+    ac->setDefaultShortcut(m_pasteAnnotation, QKeySequence::Paste);
+    m_pasteAnnotation->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_pageView->addAction(m_pasteAnnotation);
 
     connect(m_pasteAnnotation, &QAction::triggered, this, &Part::slotPasteAnnotation);
     m_pasteAnnotation->setEnabled(false);
@@ -4714,7 +4717,8 @@ void Part::slotPasteAnnotation()
 
     const QMimeData *mimeData = QApplication::clipboard()->mimeData();
     const bool hasAnnotations = AnnotationPopup::clipboardHasAnnotations();
-    if (!hasAnnotations && mimeData && !mimeData->text().isEmpty()) {
+    const bool hasImage = AnnotationPopup::clipboardHasImage();
+    if (!hasAnnotations && !hasImage && mimeData && !mimeData->text().isEmpty()) {
         return;
     }
 

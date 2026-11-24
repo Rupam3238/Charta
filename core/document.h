@@ -639,6 +639,13 @@ public:
     void modifyPageAnnotationProperties(int page, Annotation *annotation);
 
     /**
+     * Modifies the properties of several annotations on one page as a single
+     * undoable operation. Each previous-properties node must be captured
+     * before changing its corresponding annotation.
+     */
+    void modifyPageAnnotationPropertiesBatch(int page, const QList<Annotation *> &annotations, const QList<QDomNode> &previousProperties);
+
+    /**
      * Translates the position of the given @p annotation on the given @p page by a distance @p delta in normalized coordinates.
      *
      * Consecutive translations applied to the same @p annotation are merged together on the undo stack if the

@@ -20,8 +20,9 @@ build-dir
 /CLAUDE.md
 /AGENTS.md
 
-# Local work plan (phase-by-phase save fix); never commit
+# Local annotation bug investigation plan; never commit
 /Licensing.md
+/docs/annotation-bugs-investigation-plan.md
 
 # CTest output
 /Testing/

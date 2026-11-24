@@ -17,6 +17,7 @@
 #include "../core/form.h"
 #include "../core/misc.h"
 #include "../core/page.h"
+#include "../part/annotationpopup.h"
 #include "../part/pageview.h"
 #include "../part/part.h"
 #include "../part/presentationwidget.h"
@@ -34,7 +35,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QImage>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -72,6 +75,8 @@ private Q_SLOTS:
     void testSelectText();
     void testSelectTextMultiline();
     void testCopyTextSelectionModes();
+    void testPasteImageWithTextClipboard();
+    void testPasteAnnotationShortcut();
     void testCopyTextWithoutLineBreaksMultiline();
     void testRemoveLineBreaks_data();
     void testRemoveLineBreaks();
@@ -106,6 +111,7 @@ private Q_SLOTS:
     void testAdditionalActionTriggers();
     void testTypewriterAnnotTool();
     void testJumpToPage();
+    void testArrowNavigationViewportAnchor();
     void testOpenAtPage();
     void testForwardBackwardNavigation();
     void testTabletProximityBehavior();
@@ -413,6 +419,81 @@ void PartTest::testCopyTextSelectionModes()
     // Verify clean text is not changing this text, since it's single-line
     QCOMPARE(cleanText, QStringLiteral("Hola que tal"));
     QVERIFY(!cleanText.isEmpty());
+}
+
+void PartTest::testPasteImageWithTextClipboard()
+{
+    QVariantList dummyArgs;
+    Okular::Part part(nullptr, dummyArgs);
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file1.pdf")));
+    QVERIFY(part.m_document->isAllowed(Okular::AllowNotes));
+    part.m_document->setViewportPage(0);
+
+    QImage image(8, 8, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    auto *mimeData = new QMimeData;
+    mimeData->setText(QStringLiteral("Clipboard image"));
+    mimeData->setImageData(image);
+    QApplication::clipboard()->setMimeData(mimeData);
+
+    QCOMPARE(part.m_pasteAnnotation->shortcut(), QKeySequence::Paste);
+    QCOMPARE(part.m_pasteAnnotation->shortcutContext(), Qt::WidgetWithChildrenShortcut);
+    part.m_pasteAnnotation->trigger();
+    const QList<Okular::Annotation *> pasted = part.m_document->page(0)->annotations();
+    QApplication::clipboard()->clear();
+
+    QCOMPARE(pasted.size(), 1);
+    QVERIFY(dynamic_cast<const Okular::StampAnnotation *>(pasted.constFirst()));
+}
+
+void PartTest::testPasteAnnotationShortcut()
+{
+    QVariantList dummyArgs;
+    Okular::Part part(nullptr, dummyArgs);
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file1.pdf")));
+    QVERIFY(part.m_document->isAllowed(Okular::AllowNotes));
+    part.m_document->setViewportPage(0);
+    part.widget()->show();
+    if (qgetenv("KDECI_CANNOT_CREATE_WINDOWS") == "1") {
+        QSKIP("KDE CI can't create a window on this platform, skipping some gui tests");
+    }
+    QVERIFY(QTest::qWaitForWindowExposed(part.widget()));
+
+    auto *annotation = new Okular::TextAnnotation;
+    annotation->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    annotation->setContents(QStringLiteral("shortcut paste"));
+    annotation->setTextType(Okular::TextAnnotation::InPlace);
+    annotation->setInplaceIntent(Okular::TextAnnotation::TypeWriter);
+    AnnotationPopup popup(part.m_document, AnnotationPopup::SingleAnnotationMode);
+    popup.addAnnotation(annotation, 0);
+    popup.doCopyAnnotation({annotation, 0});
+    delete annotation;
+
+    QVERIFY(AnnotationPopup::clipboardHasAnnotations());
+    part.widget()->activateWindow();
+    part.m_pageView->setFocus();
+    QVERIFY(part.m_pasteAnnotation->isEnabled());
+    QTRY_VERIFY(part.m_pageView->hasFocus());
+    QWidget *focusWidget = QApplication::focusWidget();
+    QVERIFY(focusWidget);
+    QSignalSpy pasteTriggered(part.m_pasteAnnotation, &QAction::triggered);
+    QTest::keyClick(focusWidget, Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(pasteTriggered.count(), 1);
+    QVERIFY(AnnotationPopup::clipboardHasAnnotations());
+    QCOMPARE(part.m_document->viewport().pageNumber, 0);
+
+    const QList<Okular::Annotation *> pasted = part.m_document->page(0)->annotations();
+    QCOMPARE(pasted.size(), 1);
+    QCOMPARE(pasted.constFirst()->contents(), QStringLiteral("shortcut paste"));
+
+    QLineEdit editor(part.m_pageView);
+    editor.show();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    QApplication::clipboard()->setText(QStringLiteral("ordinary text"));
+    QTest::keyClick(&editor, Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(editor.text(), QStringLiteral("ordinary text"));
+    QApplication::clipboard()->clear();
 }
 
 void PartTest::testCopyTextWithoutLineBreaksMultiline()
@@ -2112,6 +2193,27 @@ void PartTest::testOpenAtPage()
     url.setFragment(QStringLiteral("page=") + QString::number(targetPageNumB));
     part.openUrl(url);
     QCOMPARE(part.m_document->currentPage(), expectedPageB);
+}
+
+void PartTest::testArrowNavigationViewportAnchor()
+{
+    Okular::Settings::setViewMode(Okular::Settings::EnumViewMode::Single);
+    Okular::Part part(nullptr, QVariantList());
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/simple-multipage.pdf")));
+    part.widget()->resize(800, 600);
+    part.widget()->show();
+    if (qgetenv("KDECI_CANNOT_CREATE_WINDOWS") == "1") {
+        QSKIP("KDE CI can't create a window on this platform, skipping some gui tests");
+    }
+    QVERIFY(QTest::qWaitForWindowExposed(part.widget()));
+
+    part.m_document->setViewportPage(0);
+    part.m_pageView->setFocus();
+    QTest::keyClick(part.m_pageView, Qt::Key_Right);
+    QVERIFY(part.m_document->viewport() == DocumentViewport(1));
+
+    QTest::keyClick(part.m_pageView, Qt::Key_Left);
+    QVERIFY(part.m_document->viewport() == DocumentViewport(0));
 }
 
 void PartTest::testForwardBackwardNavigation()

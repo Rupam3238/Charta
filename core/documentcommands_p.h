@@ -129,6 +129,29 @@ private:
     QDomNode m_newProperties;
 };
 
+class ModifyAnnotationsPropertiesCommand : public OkularUndoCommand
+{
+public:
+    struct Change {
+        Okular::Annotation *annotation;
+        QDomNode previousProperties;
+        QDomNode newProperties;
+    };
+
+    ModifyAnnotationsPropertiesCommand(Okular::DocumentPrivate *docPriv, int pageNumber, const QList<Change> &changes);
+
+    void undo() override;
+    void redo() override;
+    bool refreshInternalPageReferences(const QList<Okular::Page *> &newPagesVector) override;
+
+private:
+    void apply(bool useNewProperties);
+
+    Okular::DocumentPrivate *m_docPriv;
+    int m_pageNumber;
+    QList<Change> m_changes;
+};
+
 class TranslateAnnotationCommand : public OkularUndoCommand
 {
 public:

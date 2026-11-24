@@ -304,6 +304,12 @@ void DocumentTest::testDuplicatePages()
     QVERIFY(!document->duplicatePages(QList<int>()));
     QCOMPARE(document->pages(), originalCount + 2);
 
+    document->undo();
+    QCOMPARE(document->pages(), originalCount);
+    QVERIFY(document->canRedo());
+    document->redo();
+    QCOMPARE(document->pages(), originalCount + 2);
+
     delete document;
 }
 

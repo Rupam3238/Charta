@@ -13,6 +13,7 @@
 
 // qt/kde includes
 #include <QColor>
+#include <QHash>
 #include <QMap>
 #include <QString>
 #include <QTransform>
@@ -150,6 +151,7 @@ public:
      * If @p index is given, the annotation is inserted at the specified absolute position in the page order.
      */
     void addAnnotation(Annotation *annotation, bool isLastAnnotationChild, int index = -1);
+    CHARTACORE_EXPORT QList<Annotation *> annotationsInRect(const NormalizedRect &rect) const;
 
     /*
      * Tries to find an equivalent form field to oldField by looking into the rect, type and name
@@ -183,6 +185,12 @@ public:
     NormalizedRect m_boundingBox;
     Rotation m_rotation;
     quint64 m_annotationGeneration = 0;
+    mutable bool m_annotationSpatialIndexDirty = true;
+    mutable quint64 m_annotationSpatialIndexGeneration = 0;
+    mutable Rotation m_annotationSpatialIndexRotation = Rotation0;
+    mutable QHash<int, QList<Annotation *>> m_annotationSpatialIndex;
+    mutable QList<Annotation *> m_annotationSpatialIndexWide;
+    mutable QHash<Annotation *, int> m_annotationSpatialIndexOrder;
 
     TextPage *m_text;
     PageTransition *m_transition;

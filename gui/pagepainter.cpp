@@ -176,7 +176,7 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
         }
         // append annotations inside limits to the un/buffered list
         if (canDrawAnnotations) {
-            for (Okular::Annotation *ann : std::as_const(page->m_annotations)) {
+            for (Okular::Annotation *ann : page->d->annotationsInRect(limitRect)) {
                 const int annFlags = ann->flags();
                 const Okular::NormalizedRect boundary = ann->transformedBoundingRectangle();
 

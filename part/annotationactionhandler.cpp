@@ -1398,11 +1398,10 @@ bool AnnotationActionHandlerPrivate::showToolSettings(QAction *action, Okular::D
                 }
             }
         }
-        if (annotationsToModify.size() > 1) {
-            document->beginUndoMacro(i18n("modify annotation properties"));
-        }
+        QList<QDomNode> previousProperties;
+        previousProperties.reserve(annotationsToModify.size());
         for (Okular::Annotation *annotation : std::as_const(annotationsToModify)) {
-            document->prepareToModifyAnnotationProperties(annotation);
+            previousProperties.append(annotation->getAnnotationPropertiesDomNode());
             if (selectedWidthChanged) {
                 annotation->style().setWidth(drawingToolSettings.value(key).width * 0.75);
             }
@@ -1432,11 +1431,8 @@ bool AnnotationActionHandlerPrivate::showToolSettings(QAction *action, Okular::D
                     geometry->setGeometricalInnerColor(fill);
                 }
             }
-            document->modifyPageAnnotationProperties(pageNumber, annotation);
         }
-        if (annotationsToModify.size() > 1) {
-            document->endUndoMacro();
-        }
+        document->modifyPageAnnotationPropertiesBatch(pageNumber, annotationsToModify, previousProperties);
     }
     return true;
 }
@@ -2027,6 +2023,12 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
         }
         d->annotator->setEraserMode(checked);
         d->updateConfigActions();
+    });
+    connect(d->annotator, &PageViewAnnotator::toolActive, this, [this] {
+        const bool eraserActive = d->annotator->eraserMode();
+        if (d->aEraserTool->isChecked() != eraserActive) {
+            d->aEraserTool->setChecked(eraserActive);
+        }
     });
     connect(d->aBrowseTool, &QAction::toggled, this, [this](bool checked) {
         const QSignalBlocker blocker(d->aDrawingBrowse);

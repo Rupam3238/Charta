@@ -327,6 +327,53 @@ bool ModifyAnnotationPropertiesCommand::refreshInternalPageReferences(const QLis
     return true;
 }
 
+ModifyAnnotationsPropertiesCommand::ModifyAnnotationsPropertiesCommand(DocumentPrivate *docPriv, int pageNumber, const QList<Change> &changes)
+    : m_docPriv(docPriv)
+    , m_pageNumber(pageNumber)
+    , m_changes(changes)
+{
+    setText(i18n("modify annotation properties"));
+}
+
+void ModifyAnnotationsPropertiesCommand::undo()
+{
+    apply(false);
+}
+
+void ModifyAnnotationsPropertiesCommand::redo()
+{
+    apply(true);
+}
+
+void ModifyAnnotationsPropertiesCommand::apply(bool useNewProperties)
+{
+    m_docPriv->beginAnnotationPixmapRefreshBatch();
+    m_docPriv->beginAnnotationChangeBatch();
+    for (const Change &change : std::as_const(m_changes)) {
+        keepViewportForAnnotationCommand(change.annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+        change.annotation->setAnnotationProperties(useNewProperties ? change.newProperties : change.previousProperties);
+        m_docPriv->performModifyPageAnnotation(m_pageNumber, change.annotation, true);
+    }
+    m_docPriv->endAnnotationChangeBatch();
+    m_docPriv->endAnnotationPixmapRefreshBatch();
+}
+
+bool ModifyAnnotationsPropertiesCommand::refreshInternalPageReferences(const QList<Okular::Page *> &newPagesVector)
+{
+    Page *page = newPagesVector.value(m_pageNumber, nullptr);
+    if (!page) {
+        return false;
+    }
+    for (Change &change : m_changes) {
+        Annotation *annotation = page->annotation(change.annotation->uniqueName());
+        if (!annotation) {
+            return false;
+        }
+        change.annotation = annotation;
+    }
+    return true;
+}
+
 TranslateAnnotationCommand::TranslateAnnotationCommand(DocumentPrivate *docPriv, Annotation *annotation, int pageNumber, const Okular::NormalizedPoint &delta, bool completeDrag)
     : m_docPriv(docPriv)
     , m_annotation(annotation)
