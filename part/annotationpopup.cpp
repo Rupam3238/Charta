@@ -35,10 +35,95 @@
 #include <QUrl>
 #include <QStandardPaths>
 
+#include <cmath>
+#include <limits>
+
 Q_DECLARE_METATYPE(AnnotationPopup::AnnotPagePair)
 
 namespace
 {
+QSizeF unrotatedPageSize(const Okular::Page *page)
+{
+    if (!page) {
+        return {};
+    }
+
+    if (static_cast<int>(page->rotation()) % 2) {
+        return QSizeF(page->height(), page->width());
+    }
+    return QSizeF(page->width(), page->height());
+}
+
+bool validPageSize(const QSizeF &size)
+{
+    return std::isfinite(size.width()) && std::isfinite(size.height()) && size.width() > 0.0 && size.height() > 0.0;
+}
+
+bool resizeAnnotationToPageSize(Okular::Annotation *annotation, const QSizeF &sourceSize, const QSizeF &targetSize)
+{
+    if (!annotation || !validPageSize(sourceSize) || !validPageSize(targetSize)) {
+        return false;
+    }
+
+    Okular::AnnotationFrame frame = annotation->frame();
+    frame.center.x *= sourceSize.width() / targetSize.width();
+    frame.center.y *= sourceSize.height() / targetSize.height();
+    frame.size.setWidth(frame.size.width() * sourceSize.width() / targetSize.width());
+    frame.size.setHeight(frame.size.height() * sourceSize.height() / targetSize.height());
+    return annotation->resizeFrame(frame);
+}
+
+bool fitAnnotationsOnPage(QList<Okular::Annotation *> &annotations)
+{
+    if (annotations.isEmpty()) {
+        return false;
+    }
+
+    Okular::NormalizedRect bounds;
+    bool hasBounds = false;
+    for (const Okular::Annotation *annotation : std::as_const(annotations)) {
+        const Okular::NormalizedRect rect = annotation->boundingRectangle();
+        bounds = hasBounds ? bounds | rect : rect;
+        hasBounds = true;
+    }
+    if (!hasBounds || bounds.isNull()) {
+        return false;
+    }
+
+    const double scale = qMin(1.0, qMin(1.0 / bounds.width(), 1.0 / bounds.height()));
+    if (scale < 1.0) {
+        const Okular::NormalizedPoint center((bounds.left + bounds.right) / 2.0, (bounds.top + bounds.bottom) / 2.0);
+        for (Okular::Annotation *annotation : std::as_const(annotations)) {
+            Okular::AnnotationFrame frame = annotation->frame();
+            frame.center.x = center.x + (frame.center.x - center.x) * scale;
+            frame.center.y = center.y + (frame.center.y - center.y) * scale;
+            frame.size *= scale;
+            if (!annotation->resizeFrame(frame)) {
+                return false;
+            }
+            annotation->style().setWidth(annotation->style().width() * scale);
+        }
+
+        bounds = {};
+        hasBounds = false;
+        for (const Okular::Annotation *annotation : std::as_const(annotations)) {
+            const Okular::NormalizedRect rect = annotation->boundingRectangle();
+            bounds = hasBounds ? bounds | rect : rect;
+            hasBounds = true;
+        }
+    }
+
+    const double offsetX = bounds.left < 0.0 ? -bounds.left : (bounds.right > 1.0 ? 1.0 - bounds.right : 0.0);
+    const double offsetY = bounds.top < 0.0 ? -bounds.top : (bounds.bottom > 1.0 ? 1.0 - bounds.bottom : 0.0);
+    if (!qFuzzyIsNull(offsetX) || !qFuzzyIsNull(offsetY)) {
+        const Okular::NormalizedPoint offset(offsetX, offsetY);
+        for (Okular::Annotation *annotation : std::as_const(annotations)) {
+            annotation->translate(offset);
+        }
+    }
+    return true;
+}
+
 class ClipboardImageStampAnnotation final : public Okular::StampAnnotation
 {
 public:
@@ -184,7 +269,7 @@ bool clipboardFormatVersionSupported(const QDomElement &root)
 
     bool versionIsNumber = false;
     const int clipboardFormatVersion = root.attribute(versionAttributeName).toInt(&versionIsNumber);
-    return versionIsNumber && clipboardFormatVersion == AnnotationPopup::annotationClipboardFormatVersion;
+    return versionIsNumber && clipboardFormatVersion >= 1 && clipboardFormatVersion <= AnnotationPopup::annotationClipboardFormatVersion;
 }
 
 }
@@ -398,6 +483,12 @@ void AnnotationPopup::doCopyAnnotations()
     for (const AnnotPagePair &pair : std::as_const(mAnnotations)) {
         QDomElement annotationElement = document.createElement(QStringLiteral("annotation"));
         Okular::AnnotationUtils::storeAnnotation(pair.annotation, annotationElement, document);
+        const QSizeF pageSize = unrotatedPageSize(mDocument->page(pair.pageNumber));
+        if (!validPageSize(pageSize)) {
+            return;
+        }
+        annotationElement.setAttribute(QStringLiteral("source-page-width"), QString::number(pageSize.width(), 'g', std::numeric_limits<double>::max_digits10));
+        annotationElement.setAttribute(QStringLiteral("source-page-height"), QString::number(pageSize.height(), 'g', std::numeric_limits<double>::max_digits10));
         root.appendChild(annotationElement);
     }
 
@@ -443,6 +534,12 @@ QList<Okular::Annotation *> AnnotationPopup::pasteAnnotationToPage(int pageNumbe
     if (!clipboardFormatVersionSupported(root)) {
         return {};
     }
+    const int formatVersion = root.attribute(QStringLiteral("version")).toInt();
+    const Okular::Page *targetPage = mDocument->page(pageNumber);
+    const QSizeF targetPageSize = unrotatedPageSize(targetPage);
+    if (!validPageSize(targetPageSize)) {
+        return {};
+    }
 
     QList<Okular::Annotation *> annotations;
     Okular::NormalizedRect unionRect;
@@ -453,14 +550,22 @@ QList<Okular::Annotation *> AnnotationPopup::pasteAnnotationToPage(int pageNumbe
             continue;
         }
 
+        if (formatVersion >= 2) {
+            bool widthOk = false;
+            bool heightOk = false;
+            const double sourceWidth = element.attribute(QStringLiteral("source-page-width")).toDouble(&widthOk);
+            const double sourceHeight = element.attribute(QStringLiteral("source-page-height")).toDouble(&heightOk);
+            const QSizeF sourcePageSize(sourceWidth, sourceHeight);
+            if (!widthOk || !heightOk || !validPageSize(sourcePageSize) || !resizeAnnotationToPageSize(annotation, sourcePageSize, targetPageSize)) {
+                delete annotation;
+                qDeleteAll(annotations);
+                return {};
+            }
+        }
+
         // Avoid duplicate uniqueName collisions when pasting annotations.
         annotation->setUniqueName(QString());
 
-        const Okular::NormalizedRect rect = annotation->boundingRectangle();
-        if (!rect.isNull()) {
-            unionRect = hasUnionRect ? (unionRect | rect) : rect;
-            hasUnionRect = true;
-        }
         annotations.append(annotation);
     }
 
@@ -468,11 +573,27 @@ QList<Okular::Annotation *> AnnotationPopup::pasteAnnotationToPage(int pageNumbe
         return {};
     }
 
+    if (!fitAnnotationsOnPage(annotations)) {
+        qDeleteAll(annotations);
+        return {};
+    }
+    for (const Okular::Annotation *annotation : std::as_const(annotations)) {
+        const Okular::NormalizedRect rect = annotation->boundingRectangle();
+        if (!rect.isNull()) {
+            unionRect = hasUnionRect ? (unionRect | rect) : rect;
+            hasUnionRect = true;
+        }
+    }
+
     Okular::NormalizedPoint offset(0.02, 0.02);
     if (targetPoint && hasUnionRect) {
         const double centerX = (unionRect.left + unionRect.right) / 2.0;
         const double centerY = (unionRect.top + unionRect.bottom) / 2.0;
         offset = Okular::NormalizedPoint(targetPoint->x - centerX, targetPoint->y - centerY);
+    }
+    if (hasUnionRect) {
+        offset.x = qBound(-unionRect.left, offset.x, 1.0 - unionRect.right);
+        offset.y = qBound(-unionRect.top, offset.y, 1.0 - unionRect.bottom);
     }
 
     if (annotations.size() > 1) {

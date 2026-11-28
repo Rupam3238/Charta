@@ -5,6 +5,7 @@
 */
 
 #include <QClipboard>
+#include <cmath>
 #include <QDomDocument>
 #include <QMimeData>
 #include <QMimeDatabase>
@@ -24,6 +25,8 @@ private Q_SLOTS:
     void initTestCase();
     void testCopy();
     void testCopyPaste();
+    void testCopyPasteAcrossDocuments();
+    void testCopyPasteLegacyClipboard();
     void testCopyPasteWrongVersion();
     void testClipboardMimetype();
     void cleanup();
@@ -117,6 +120,88 @@ void AnnotationClipboardTest::testCopyPaste()
     QCOMPARE(loaded->inplaceIntent(), Okular::TextAnnotation::TypeWriter);
 
     delete original;
+}
+
+void AnnotationClipboardTest::testCopyPasteAcrossDocuments()
+{
+    auto *original = new Okular::TextAnnotation();
+    original->setTextType(Okular::TextAnnotation::InPlace);
+    original->setInplaceIntent(Okular::TextAnnotation::TypeWriter);
+    original->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    original->setContents(QStringLiteral("cross-document clipboard"));
+
+    auto *originalInk = new Okular::InkAnnotation();
+    originalInk->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    originalInk->setInkPaths({{Okular::NormalizedPoint(0.1, 0.1), Okular::NormalizedPoint(0.2, 0.25), Okular::NormalizedPoint(0.3, 0.3)}});
+
+    AnnotationPopup copyPopup(m_document, AnnotationPopup::SingleAnnotationMode);
+    copyPopup.addAnnotation(original, 0);
+    copyPopup.addAnnotation(originalInk, 0);
+    copyPopup.doCopyAnnotations();
+    delete original;
+    delete originalInk;
+
+    Okular::Document destination(nullptr);
+    const QString destinationFile = QStringLiteral(KDESRCDIR "data/file2.pdf");
+    const QMimeType destinationMime = QMimeDatabase().mimeTypeForFile(destinationFile);
+    QCOMPARE(destination.openDocument(destinationFile, QUrl(), destinationMime), Okular::Document::OpenSuccess);
+
+    AnnotationPopup pastePopup(&destination, AnnotationPopup::SingleAnnotationMode);
+    const Okular::NormalizedPoint target(0.65, 0.55);
+    const QList<Okular::Annotation *> pasted = pastePopup.pasteAnnotationToPage(0, &target);
+    QCOMPARE(pasted.size(), 2);
+
+    const Okular::Annotation *pastedText = nullptr;
+    const Okular::InkAnnotation *pastedInk = nullptr;
+    for (const Okular::Annotation *annotation : pasted) {
+        if (annotation->subType() == Okular::Annotation::AText) {
+            pastedText = annotation;
+        } else if (annotation->subType() == Okular::Annotation::AInk) {
+            pastedInk = static_cast<const Okular::InkAnnotation *>(annotation);
+        }
+    }
+    QVERIFY(pastedText);
+    QCOMPARE(pastedText->contents(), QStringLiteral("cross-document clipboard"));
+    QVERIFY(pastedInk);
+
+    const Okular::NormalizedRect bounds = pastedText->boundingRectangle();
+    QVERIFY(std::abs((bounds.left + bounds.right) / 2.0 - target.x) < 1e-9);
+    QVERIFY(std::abs((bounds.top + bounds.bottom) / 2.0 - target.y) < 1e-9);
+    QVERIFY(std::abs(bounds.width() * destination.page(0)->width() - 0.2 * m_document->page(0)->width()) < 1e-8);
+    QVERIFY(std::abs(bounds.height() * destination.page(0)->height() - 0.2 * m_document->page(0)->height()) < 1e-8);
+
+    const auto sourcePath = QList<Okular::NormalizedPoint>{Okular::NormalizedPoint(0.1, 0.1), Okular::NormalizedPoint(0.2, 0.25), Okular::NormalizedPoint(0.3, 0.3)};
+    const QList<Okular::NormalizedPoint> pastedPath = pastedInk->inkPaths().constFirst();
+    QVERIFY(std::abs((pastedPath.constLast().x - pastedPath.constFirst().x) * destination.page(0)->width()
+                     - (sourcePath.constLast().x - sourcePath.constFirst().x) * m_document->page(0)->width())
+            < 1e-8);
+    QVERIFY(std::abs((pastedPath.constLast().y - pastedPath.constFirst().y) * destination.page(0)->height()
+                     - (sourcePath.constLast().y - sourcePath.constFirst().y) * m_document->page(0)->height())
+            < 1e-8);
+}
+
+void AnnotationClipboardTest::testCopyPasteLegacyClipboard()
+{
+    Okular::TextAnnotation original;
+    original.setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    original.setContents(QStringLiteral("legacy clipboard"));
+
+    QDomDocument document(QStringLiteral("okular-annotations"));
+    QDomElement root = document.createElement(QStringLiteral("annotations"));
+    root.setAttribute(QStringLiteral("version"), 1);
+    document.appendChild(root);
+    QDomElement annotationElement = document.createElement(QStringLiteral("annotation"));
+    Okular::AnnotationUtils::storeAnnotation(&original, annotationElement, document);
+    root.appendChild(annotationElement);
+
+    auto *mimeData = new QMimeData();
+    mimeData->setData(QLatin1String(AnnotationPopup::annotationClipboardMimeType), document.toByteArray());
+    QApplication::clipboard()->setMimeData(mimeData);
+
+    AnnotationPopup popup(m_document, AnnotationPopup::SingleAnnotationMode);
+    const QList<Okular::Annotation *> pasted = popup.pasteAnnotationToPage(0);
+    QCOMPARE(pasted.size(), 1);
+    QCOMPARE(pasted.constFirst()->contents(), QStringLiteral("legacy clipboard"));
 }
 
 void AnnotationClipboardTest::testCopyPasteWrongVersion()

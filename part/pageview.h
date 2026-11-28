@@ -66,6 +66,7 @@ public:
     ~PageView() override;
 
     bool mapGlobalPosToPagePoint(QPoint globalPos, int *pageNumber, Okular::NormalizedPoint *point) const;
+    bool pasteTargetPointForPage(int pageNumber, QPoint globalPos, Okular::NormalizedPoint *point) const;
 
     // Zoom mode ( last 4 are internally used only! )
     enum ZoomMode { ZoomFixed = 0, ZoomFitWidth = 1, ZoomFitPage = 2, ZoomFitAuto = 3, ZoomIn, ZoomOut, ZoomRefreshCurrent, ZoomActual };
@@ -217,6 +218,7 @@ protected:
 private:
     // draw background and items on the opened qpainter
     void drawDocumentOnPainter(const QRect contentsRect, QPainter *p);
+    void updateLastPointerPosition(const QPointF &viewportPosition);
     // update item width and height using current zoom parameters
     void updateItemSize(PageViewItem *item, int colWidth, int rowHeight);
     // return the widget placed on a certain point or 0 if clicking on empty space

@@ -108,6 +108,9 @@ public:
     /* Cancel the current selection or action, if any. */
     void cancel();
 
+    /* Cancel an active interaction while preserving the selected annotations. */
+    void toolChanged();
+
     /* Reset to initial state. Cancel current action and relinquish references to PageViewItem widgets. */
     void reset();
 
@@ -120,7 +123,7 @@ public:
     bool isActive() const;
 
     /* True if the point (content area coordinates) is on one of the selected annotations. */
-    bool containsPoint(PageViewItem *pageViewItem, const QPoint eventPos) const;
+    bool containsPoint(const PageViewItem *pageViewItem, const QPoint eventPos) const;
 
     bool isFocused() const;
 

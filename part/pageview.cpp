@@ -209,6 +209,7 @@ public:
     QPointF mousePressPos;
     QPointF mouseSelectPos;
     QPointF previousMouseMovePos;
+    QHash<int, Okular::NormalizedPoint> lastPointerPagePoints;
     qreal mouseMidLastY = 0.0;
     bool mouseSelecting = false;
     QRect mouseSelectionRect;
@@ -220,6 +221,7 @@ public:
     bool annotationSelectionLassoMode = false;
     bool temporaryRightButtonSelection = false;
     bool annotationSelectionDragging = false;
+    bool annotationSelectionOverrideActive = false;
     PageViewItem *annotationSelectionItem = nullptr;
     QPoint annotationSelectionStart;
     QPoint annotationSelectionEnd;
@@ -729,7 +731,7 @@ void PageView::updateAnnotationSelectionPanel()
         return;
     }
     const QList<AnnotationDescription> selected = d->mouseAnnotation->selectedAnnotations();
-    const bool allowSelectionPanel = d->annotationSelectionMode || d->mouseMode == Okular::Settings::EnumMouseMode::Browse;
+    const bool allowSelectionPanel = d->annotationSelectionMode || d->mouseMode == Okular::Settings::EnumMouseMode::Browse || (d->annotator && d->annotator->active());
     Okular::Annotation *annotation = allowSelectionPanel && !selected.isEmpty() ? selected.constFirst().annotation : nullptr;
     if (annotation != d->annotationPanelAnnotation) {
         d->annotationPanelAnnotation = annotation;
@@ -811,6 +813,43 @@ bool PageView::mapGlobalPosToPagePoint(QPoint globalPos, int *pageNumber, Okular
         *point = Okular::NormalizedPoint(pageItem->absToPageX(contentPos.x()), pageItem->absToPageY(contentPos.y()));
     }
     return true;
+}
+
+bool PageView::pasteTargetPointForPage(int pageNumber, QPoint globalPos, Okular::NormalizedPoint *point) const
+{
+    int cursorPageNumber = -1;
+    Okular::NormalizedPoint cursorPoint;
+    if (mapGlobalPosToPagePoint(globalPos, &cursorPageNumber, &cursorPoint) && cursorPageNumber == pageNumber) {
+        if (point) {
+            *point = cursorPoint;
+        }
+        return true;
+    }
+
+    const auto lastPointerPoint = d->lastPointerPagePoints.constFind(pageNumber);
+    if (lastPointerPoint == d->lastPointerPagePoints.cend()) {
+        return false;
+    }
+    if (point) {
+        *point = lastPointerPoint.value();
+    }
+    return true;
+}
+
+void PageView::updateLastPointerPosition(const QPointF &viewportPosition)
+{
+    if (d->items.isEmpty()) {
+        return;
+    }
+
+    const QPointF contentPosition = contentAreaPoint(viewportPosition);
+    PageViewItem *pageItem = pickItemOnPoint(qRound(contentPosition.x()), qRound(contentPosition.y()));
+    if (!pageItem) {
+        return;
+    }
+
+    d->lastPointerPagePoints.insert(pageItem->pageNumber(),
+                                    Okular::NormalizedPoint(pageItem->absToPageX(contentPosition.x()), pageItem->absToPageY(contentPosition.y())));
 }
 
 void PageView::setupBaseActions(KActionCollection *ac)
@@ -1134,7 +1173,7 @@ void PageView::setupActions(KActionCollection *ac)
             }
         }
     });
-    connect(d->annotator, &PageViewAnnotator::toolActive, d->mouseAnnotation, &MouseAnnotation::reset);
+    connect(d->annotator, &PageViewAnnotator::toolActive, d->mouseAnnotation, &MouseAnnotation::toolChanged);
     connect(d->annotator, &PageViewAnnotator::requestOpenNewlySignedFile, this, &PageView::requestOpenNewlySignedFile);
     d->annotator->setupActions(ac);
 }
@@ -2456,6 +2495,7 @@ void PageView::tabletEvent(QTabletEvent *e)
         e->ignore();
         return;
     }
+    updateLastPointerPosition(e->position());
 
     // Determine pen state
     bool penReleased = false;
@@ -2467,17 +2507,45 @@ void PageView::tabletEvent(QTabletEvent *e)
         penReleased = true;
     }
 
+    const QPoint eventPos = contentAreaPoint(e->position()).toPoint();
+    PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
+    if (e->type() == QEvent::TabletMove && !d->penDown && d->annotator && d->annotator->active()
+        && d->mouseAnnotation->containsPoint(pageItem, eventPos)) {
+        d->mouseAnnotation->routeMouseMoveEvent(pageItem, eventPos, false, e->modifiers());
+        e->accept();
+        return;
+    }
+
+    if (d->annotationSelectionOverrideActive) {
+        e->accept();
+        if (penReleased) {
+            d->mouseAnnotation->routeMouseReleaseEvent(pageItem, eventPos);
+            d->annotationSelectionOverrideActive = false;
+            updateAnnotationSelectionPanel();
+        } else if (d->penDown) {
+            d->mouseAnnotation->routeMouseMoveEvent(pageItem, eventPos, true, e->modifiers());
+        }
+        return;
+    }
+
     // If we're editing an annotation and the tablet pen is either down or just released
     // then dispatch event to annotator
     if (d->annotator && d->annotator->active() && (d->penDown || penReleased)) {
         // accept the event, otherwise it comes back as a mouse event
         e->accept();
 
-        const QPointF eventPos = contentAreaPoint(e->position());
-        PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
+        if (e->type() == QEvent::TabletPress && d->mouseAnnotation->containsPoint(pageItem, eventPos)) {
+            d->mouseAnnotation->routeMousePressEvent(pageItem, eventPos, true);
+            if (d->mouseAnnotation->isActive()) {
+                d->annotationSelectionOverrideActive = true;
+                d->scroller->stop();
+                return;
+            }
+        }
+
         const QPoint localOriginInGlobal = mapToGlobal(QPoint(0, 0));
 
-        if (e->type() == QEvent::TabletPress && !d->mouseAnnotation->selectedAnnotations().isEmpty() && !d->mouseAnnotation->containsPoint(pageItem, QPoint(qRound(eventPos.x()), qRound(eventPos.y())))) {
+        if (e->type() == QEvent::TabletPress && !d->mouseAnnotation->selectedAnnotations().isEmpty() && !d->mouseAnnotation->containsPoint(pageItem, eventPos)) {
             d->mouseAnnotation->selectAnnotationsInRect(nullptr, {});
             updateAnnotationSelectionPanel();
         }
@@ -2512,6 +2580,7 @@ void PageView::continuousZoomEnd()
 void PageView::mouseMoveEvent(QMouseEvent *e)
 {
     d->previousMouseMovePos = e->globalPosition();
+    updateLastPointerPosition(e->position());
 
     const bool nearRightEdge = e->pos().x() >= viewport()->width() - 22;
     auto *vScroll = verticalScrollBar();
@@ -2550,17 +2619,26 @@ void PageView::mouseMoveEvent(QMouseEvent *e)
     }
 
     const QPoint eventPos = contentAreaPoint(e->pos());
-
+    const bool leftButton = e->buttons().testFlag(Qt::LeftButton);
+    const bool rightButton = e->buttons().testFlag(Qt::RightButton);
     // if we're editing an annotation, dispatch event to it
     if (d->annotator && d->annotator->active()) {
         PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
+        if (d->annotationSelectionOverrideActive) {
+            d->mouseAnnotation->routeMouseMoveEvent(pageItem, eventPos, leftButton, e->modifiers());
+            updateAnnotationSelectionPanel();
+            return;
+        }
+        const bool overSelectedAnnotation = pageItem && d->mouseAnnotation->containsPoint(pageItem, eventPos);
+        if (!leftButton && overSelectedAnnotation) {
+            d->mouseAnnotation->routeMouseMoveEvent(pageItem, eventPos, false, e->modifiers());
+            return;
+        }
         updateCursor(eventPos);
         d->annotator->routeMouseEvent(e, pageItem);
         return;
     }
 
-    const bool leftButton = e->buttons().testFlag(Qt::LeftButton);
-    const bool rightButton = e->buttons().testFlag(Qt::RightButton);
     const bool selectionButton = leftButton || (d->temporaryRightButtonSelection && rightButton);
 
     PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
@@ -2706,6 +2784,7 @@ void PageView::mousePressEvent(QMouseEvent *e)
     if (d->items.isEmpty()) {
         return;
     }
+    updateLastPointerPosition(e->position());
 
     // if performing a selection or dyn zooming, disable mouse press
     if (d->mouseSelecting || (e->button() != Qt::MiddleButton && (e->buttons() & Qt::MiddleButton))) {
@@ -2732,6 +2811,14 @@ void PageView::mousePressEvent(QMouseEvent *e)
     if (d->annotator && d->annotator->active()) {
         d->scroller->stop();
         PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
+        if (e->button() == Qt::LeftButton && d->mouseAnnotation->containsPoint(pageItem, eventPos)) {
+            d->mouseAnnotation->routeMousePressEvent(pageItem, eventPos, true);
+            if (d->mouseAnnotation->isActive()) {
+                d->annotationSelectionOverrideActive = true;
+                updateAnnotationSelectionPanel();
+                return;
+            }
+        }
         if (e->button() == Qt::RightButton) {
             d->mousePressPos = e->globalPosition();
         }
@@ -2908,6 +2995,8 @@ void PageView::showRightClickMenu(PageViewItem *pageItem, const QPoint eventPos,
 
 void PageView::mouseReleaseEvent(QMouseEvent *e)
 {
+    updateLastPointerPosition(e->position());
+
     // stop the drag scrolling
     d->dragScrollTimer.stop();
 
@@ -2917,7 +3006,15 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
     const bool rightButton = e->button() == Qt::RightButton;
     const QPoint releasePosition = contentAreaPoint(e->pos());
 
-    if (d->mouseAnnotation->isActive() && leftButton) {
+    if (d->annotationSelectionOverrideActive && leftButton) {
+        PageViewItem *releaseItem = d->items.isEmpty() ? nullptr : pickItemOnPoint(releasePosition.x(), releasePosition.y());
+        d->mouseAnnotation->routeMouseReleaseEvent(releaseItem, releasePosition);
+        d->annotationSelectionOverrideActive = false;
+        updateAnnotationSelectionPanel();
+        return;
+    }
+
+    if (d->mouseAnnotation->isActive() && leftButton && (!d->annotator || !d->annotator->active())) {
         // Just finished to move the annotation
         PageViewItem *releaseItem = d->items.isEmpty() ? nullptr : pickItemOnPoint(releasePosition.x(), releasePosition.y());
         d->mouseAnnotation->routeMouseReleaseEvent(releaseItem, releasePosition);
@@ -4242,7 +4339,9 @@ void PageView::updateCursor(const QPoint p)
     const PageViewItem *pageItem = pickItemOnPoint(p.x(), p.y());
     QScroller::State scrollerState = d->scroller->state();
 
-    if (d->annotator && d->annotator->active()) {
+    if (d->annotationSelectionOverrideActive || (pageItem && d->mouseAnnotation->containsPoint(pageItem, p))) {
+        setCursor(d->mouseAnnotation->cursor());
+    } else if (d->annotator && d->annotator->active()) {
         if (pageItem || d->annotator->annotating()) {
             setCursor(d->annotator->cursor());
         } else {

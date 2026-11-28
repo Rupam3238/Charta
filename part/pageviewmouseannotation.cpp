@@ -593,16 +593,26 @@ void MouseAnnotation::routeMousePressEvent(PageViewItem *pageViewItem, const QPo
     }
 }
 
-bool MouseAnnotation::containsPoint(PageViewItem *pageViewItem, const QPoint eventPos) const
+bool MouseAnnotation::containsPoint(const PageViewItem *pageViewItem, const QPoint eventPos) const
 {
     if (!pageViewItem) {
         return false;
     }
+    if (m_areaSelectedAnnotations.size() > 1) {
+        const AnnotationDescription &firstSelected = m_areaSelectedAnnotations.constFirst();
+        if (firstSelected.pageViewItem != pageViewItem) {
+            return false;
+        }
+        const QRect rect = selectedBoundingRect().adjusted(-handlePadding, -handlePadding, handlePadding, handlePadding);
+        const QPoint pagePosition = eventPos - pageViewItem->uncroppedGeometry().topLeft();
+        return rect.contains(pagePosition) || getGroupRotateHandleHitRect().contains(pagePosition);
+    }
+
     for (const AnnotationDescription &selected : selectedAnnotations()) {
         if (!selected.isValid() || selected.pageViewItem != pageViewItem) {
             continue;
         }
-        const QRect rect = Okular::AnnotationUtils::annotationGeometry(selected.annotation, pageViewItem->uncroppedWidth(), pageViewItem->uncroppedHeight()).adjusted(-handlePadding, -handlePadding, handlePadding, handlePadding);
+        const QRect rect = getFullBoundingRect(selected);
         if (rect.contains(eventPos - pageViewItem->uncroppedGeometry().topLeft())) {
             return true;
         }
@@ -711,6 +721,17 @@ void MouseAnnotation::updateHover(PageViewItem *pageViewItem, const QPoint event
         m_handle = getHandleAt(m_mousePosition, m_focusedAnnotation);
     } else {
         m_handle = RH_None;
+        if (pageViewItem) {
+            m_mousePosition = eventPos - pageViewItem->uncroppedGeometry().topLeft();
+            for (const AnnotationDescription &selected : selectedAnnotations()) {
+                if (selected.pageViewItem == pageViewItem) {
+                    m_handle = getHandleAt(m_mousePosition, selected);
+                    if (m_handle != RH_None) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     const AnnotationDescription mouseOver(pageViewItem, eventPos);
@@ -1209,6 +1230,14 @@ void MouseAnnotation::reset()
     m_focusedAnnotation.invalidate();
     m_mouseOverAnnotation.invalidate();
     m_areaSelectedAnnotations.clear();
+    Q_EMIT selectionChanged();
+}
+
+void MouseAnnotation::toolChanged()
+{
+    cancel();
+    m_focusedAnnotation.invalidate();
+    m_mouseOverAnnotation.invalidate();
     Q_EMIT selectionChanged();
 }
 
@@ -2123,27 +2152,34 @@ QRect MouseAnnotation::getHandleHitRect(ResizeHandle handle, const QRect &boundi
 
 Okular::NormalizedRect MouseAnnotation::resizedRect(const Okular::NormalizedRect &startRect, const QPointF &delta1, const QPointF &delta2, bool preserveAspectRatio) const
 {
-    const double width = startRect.right - startRect.left;
-    const double height = startRect.bottom - startRect.top;
     const Okular::Page *page = m_focusedAnnotation.pageViewItem ? m_focusedAnnotation.pageViewItem->page() : nullptr;
-    const double pageWidth = page ? page->width() : 1.0;
-    const double pageHeight = page ? page->height() : 1.0;
-    const double minimumWidth = AnnotationWidthPresets::minimumNormalizedResizeDimensionForPagePoints(pageWidth);
-    const double minimumHeight = AnnotationWidthPresets::minimumNormalizedResizeDimensionForPagePoints(pageHeight);
+    const bool swapped = page && (static_cast<int>(page->rotation()) % 2);
+    const double pageWidth = page ? (swapped ? page->height() : page->width()) : 1.0;
+    const double pageHeight = page ? (swapped ? page->width() : page->height()) : 1.0;
+    const double safePageWidth = pageWidth > 0.0 ? pageWidth : 1.0;
+    const double safePageHeight = pageHeight > 0.0 ? pageHeight : 1.0;
+    const double leftStart = startRect.left * safePageWidth;
+    const double rightStart = startRect.right * safePageWidth;
+    const double topStart = startRect.top * safePageHeight;
+    const double bottomStart = startRect.bottom * safePageHeight;
+    const double width = rightStart - leftStart;
+    const double height = bottomStart - topStart;
+    const double minimumWidth = AnnotationWidthPresets::minimumNormalizedResizeDimensionForPagePoints(safePageWidth) * safePageWidth;
+    const double minimumHeight = AnnotationWidthPresets::minimumNormalizedResizeDimensionForPagePoints(safePageHeight) * safePageHeight;
     const double minWidth = width > 0.0 ? qMin(minimumWidth, width) : minimumWidth;
     const double minHeight = height > 0.0 ? qMin(minimumHeight, height) : minimumHeight;
 
-    const double maximumLeft = qMax(0.0, startRect.right - minWidth);
-    double left = qBound(0.0, startRect.left + delta1.x(), maximumLeft);
-    const double minimumRight = qMin(1.0, left + minWidth);
-    double right = qBound(minimumRight, startRect.right + delta2.x(), 1.0);
-    const double maximumTop = qMax(0.0, startRect.bottom - minHeight);
-    double top = qBound(0.0, startRect.top + delta1.y(), maximumTop);
-    const double minimumBottom = qMin(1.0, top + minHeight);
-    double bottom = qBound(minimumBottom, startRect.bottom + delta2.y(), 1.0);
+    const double maximumLeft = qMax(0.0, rightStart - minWidth);
+    double left = qBound(0.0, leftStart + delta1.x() * safePageWidth, maximumLeft);
+    const double minimumRight = qMin(safePageWidth, left + minWidth);
+    double right = qBound(minimumRight, rightStart + delta2.x() * safePageWidth, safePageWidth);
+    const double maximumTop = qMax(0.0, bottomStart - minHeight);
+    double top = qBound(0.0, topStart + delta1.y() * safePageHeight, maximumTop);
+    const double minimumBottom = qMin(safePageHeight, top + minHeight);
+    double bottom = qBound(minimumBottom, bottomStart + delta2.y() * safePageHeight, safePageHeight);
 
     if (!preserveAspectRatio || width <= 0.0 || height <= 0.0) {
-        return Okular::NormalizedRect(left, top, right, bottom);
+        return Okular::NormalizedRect(left / safePageWidth, top / safePageHeight, right / safePageWidth, bottom / safePageHeight);
     }
 
     const ResizeHandle effectiveHandle = page ? rotateHandle(m_handle, page->rotation()) : m_handle;
@@ -2156,48 +2192,48 @@ Okular::NormalizedRect MouseAnnotation::resizedRect(const Okular::NormalizedRect
     double maximumScale = std::numeric_limits<double>::max();
 
     if ((movesLeft || movesRight) && (movesTop || movesBottom)) {
-        const double anchorX = movesLeft ? startRect.right : startRect.left;
-        const double anchorY = movesTop ? startRect.bottom : startRect.top;
+        const double anchorX = movesLeft ? rightStart : leftStart;
+        const double anchorY = movesTop ? bottomStart : topStart;
         const double movingX = movesLeft ? left : right;
         const double movingY = movesTop ? top : bottom;
         scale = qMax(qAbs(movingX - anchorX) / width, qAbs(movingY - anchorY) / height);
-        maximumScale = qMin(movesLeft ? anchorX / width : (1.0 - anchorX) / width,
-                            movesTop ? anchorY / height : (1.0 - anchorY) / height);
+        maximumScale = qMin(movesLeft ? anchorX / width : (safePageWidth - anchorX) / width,
+                            movesTop ? anchorY / height : (safePageHeight - anchorY) / height);
         maximumScale = qMax(minimumScale, maximumScale);
         scale = qBound(minimumScale, scale, maximumScale);
-        left = movesLeft ? anchorX - width * scale : startRect.left;
-        right = movesRight ? anchorX + width * scale : startRect.right;
-        top = movesTop ? anchorY - height * scale : startRect.top;
-        bottom = movesBottom ? anchorY + height * scale : startRect.bottom;
+        left = movesLeft ? anchorX - width * scale : leftStart;
+        right = movesRight ? anchorX + width * scale : rightStart;
+        top = movesTop ? anchorY - height * scale : topStart;
+        bottom = movesBottom ? anchorY + height * scale : bottomStart;
     } else if (movesLeft || movesRight) {
-        const double anchorX = movesLeft ? startRect.right : startRect.left;
-        const double centerY = (startRect.top + startRect.bottom) / 2.0;
+        const double anchorX = movesLeft ? rightStart : leftStart;
+        const double centerY = (topStart + bottomStart) / 2.0;
         const double movingX = movesLeft ? left : right;
         scale = qAbs(movingX - anchorX) / width;
-        maximumScale = qMin(movesLeft ? anchorX / width : (1.0 - anchorX) / width,
-                            qMin(2.0 * centerY / height, 2.0 * (1.0 - centerY) / height));
+        maximumScale = qMin(movesLeft ? anchorX / width : (safePageWidth - anchorX) / width,
+                            qMin(2.0 * centerY / height, 2.0 * (safePageHeight - centerY) / height));
         maximumScale = qMax(minimumScale, maximumScale);
         scale = qBound(minimumScale, scale, maximumScale);
-        left = movesLeft ? anchorX - width * scale : startRect.left;
-        right = movesRight ? anchorX + width * scale : startRect.right;
+        left = movesLeft ? anchorX - width * scale : leftStart;
+        right = movesRight ? anchorX + width * scale : rightStart;
         top = centerY - height * scale / 2.0;
         bottom = centerY + height * scale / 2.0;
     } else if (movesTop || movesBottom) {
-        const double anchorY = movesTop ? startRect.bottom : startRect.top;
-        const double centerX = (startRect.left + startRect.right) / 2.0;
+        const double anchorY = movesTop ? bottomStart : topStart;
+        const double centerX = (leftStart + rightStart) / 2.0;
         const double movingY = movesTop ? top : bottom;
         scale = qAbs(movingY - anchorY) / height;
-        maximumScale = qMin(movesTop ? anchorY / height : (1.0 - anchorY) / height,
-                            qMin(2.0 * centerX / width, 2.0 * (1.0 - centerX) / width));
+        maximumScale = qMin(movesTop ? anchorY / height : (safePageHeight - anchorY) / height,
+                            qMin(2.0 * centerX / width, 2.0 * (safePageWidth - centerX) / width));
         maximumScale = qMax(minimumScale, maximumScale);
         scale = qBound(minimumScale, scale, maximumScale);
-        top = movesTop ? anchorY - height * scale : startRect.top;
-        bottom = movesBottom ? anchorY + height * scale : startRect.bottom;
+        top = movesTop ? anchorY - height * scale : topStart;
+        bottom = movesBottom ? anchorY + height * scale : bottomStart;
         left = centerX - width * scale / 2.0;
         right = centerX + width * scale / 2.0;
     }
 
-    return Okular::NormalizedRect(left, top, right, bottom);
+    return Okular::NormalizedRect(left / safePageWidth, top / safePageHeight, right / safePageWidth, bottom / safePageHeight);
 }
 
 bool MouseAnnotation::selectionCanBeResized() const

@@ -4722,22 +4722,20 @@ void Part::slotPasteAnnotation()
         return;
     }
 
-    int pageNumber = -1;
-    Okular::NormalizedPoint targetPoint;
-    Okular::NormalizedPoint *targetPointPtr = nullptr;
-    if (m_pageView->mapGlobalPosToPagePoint(QCursor::pos(), &pageNumber, &targetPoint)) {
-        targetPointPtr = &targetPoint;
-    } else {
-        pageNumber = m_document->viewport().pageNumber;
+    int pageNumber = m_document->viewport().pageNumber;
+    if (pageNumber < 0 || pageNumber >= static_cast<int>(m_document->pages())) {
+        pageNumber = m_document->currentPage();
     }
-
-    if (pageNumber < 0) {
+    if (pageNumber < 0 || pageNumber >= static_cast<int>(m_document->pages())) {
         return;
     }
 
+    Okular::NormalizedPoint targetPoint(0.5, 0.5);
+    m_pageView->pasteTargetPointForPage(pageNumber, QCursor::pos(), &targetPoint);
+
     AnnotationPopup annotPopup(m_document, AnnotationPopup::SingleAnnotationMode, widget());
-    const QList<Okular::Annotation *> pastedAnnotations = hasAnnotations ? annotPopup.pasteAnnotationToPage(pageNumber, targetPointPtr)
-                                                                         : annotPopup.pasteClipboardImageToPage(pageNumber, targetPointPtr);
+    const QList<Okular::Annotation *> pastedAnnotations = hasAnnotations ? annotPopup.pasteAnnotationToPage(pageNumber, &targetPoint)
+                                                                         : annotPopup.pasteClipboardImageToPage(pageNumber, &targetPoint);
     if (!pastedAnnotations.isEmpty()) {
         m_pageView->setAnnotationSelectionMode(true);
         m_pageView->selectAnnotations(pastedAnnotations, pageNumber);
