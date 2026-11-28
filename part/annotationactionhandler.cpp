@@ -2305,13 +2305,17 @@ bool AnnotationActionHandler::eventFilter(QObject *watched, QEvent *event)
     auto *pageView = qobject_cast<PageView *>(d->annotator->parent());
     auto *eventWidget = qobject_cast<QWidget *>(watched);
     const auto isInPageView = [pageView](QWidget *widget) { return pageView && widget && (widget == pageView || pageView->isAncestorOf(widget)); };
+    // Tablet input may leave keyboard focus outside the page view.
+    const bool inActivePageWindow = pageView && eventWidget && pageView->isVisible() && eventWidget->window() == pageView->window()
+        && QApplication::activeWindow() == pageView->window();
     if (!d->heldTemporaryToolKeys.isEmpty()
         && (event->type() == QEvent::ApplicationDeactivate || (pageView && event->type() == QEvent::WindowDeactivate && eventWidget == pageView->window()))) {
         cancelTemporaryToolSwitch();
     }
 
     const bool heldKeyRelease = event->type() == QEvent::KeyRelease && d->heldTemporaryToolKeys.contains(static_cast<QKeyEvent *>(event)->key());
-    if ((event->type() == QEvent::KeyRelease || event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride) && (isInPageView(eventWidget) || heldKeyRelease)) {
+    if ((event->type() == QEvent::KeyRelease || event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)
+        && (isInPageView(eventWidget) || inActivePageWindow || heldKeyRelease)) {
         auto *keyEvent = static_cast<QKeyEvent *>(event);
         const int key = keyEvent->key();
         const auto activeAction = [this] {

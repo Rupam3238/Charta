@@ -478,14 +478,6 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
 
                 for (int pathIndex = 0; pathIndex < transformedInkPaths.size(); ++pathIndex) {
                     const QList<Okular::NormalizedPoint> &inkPath = transformedInkPaths[pathIndex];
-                    // normalize page point to image
-                    NormalizedPath path;
-                    for (const Okular::NormalizedPoint &inkPoint : inkPath) {
-                        const Okular::NormalizedPoint point( //
-                            (inkPoint.x - xOffset) * xScale,
-                            (inkPoint.y - yOffset) * yScale);
-                        path.append(point);
-                    }
                     const QList<qreal> pressurePath = sessionPressures.value(pathIndex);
                     if (pressurePath.size() == inkPath.size() && pressurePath.size() > 1) {
                         const double dpr = backImage.devicePixelRatio();
@@ -494,16 +486,32 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
                         const qreal sessionWidth = ia->sessionPressureStrokeWidth() > 0.0 ? ia->sessionPressureStrokeWidth() : inkPen.widthF();
                         QPainter painter(&backImage);
                         painter.setRenderHint(QPainter::Antialiasing, true);
-                        for (int pointIndex = 1; pointIndex < path.size(); ++pointIndex) {
+                        for (int pointIndex = 1; pointIndex < inkPath.size(); ++pointIndex) {
+                            const Okular::NormalizedPoint &startPoint = inkPath[pointIndex - 1];
+                            const Okular::NormalizedPoint &endPoint = inkPath[pointIndex];
+                            const QPointF start((startPoint.x - xOffset) * xScale * imageWidth, (startPoint.y - yOffset) * yScale * imageHeight);
+                            const QPointF end((endPoint.x - xOffset) * xScale * imageWidth, (endPoint.y - yOffset) * yScale * imageHeight);
                             QPen segmentPen = inkPen;
                             segmentPen.setJoinStyle(Qt::RoundJoin);
                             segmentPen.setCapStyle(Qt::RoundCap);
                             segmentPen.setWidthF(qBound(0.5, pressurePath[pointIndex] * sessionWidth * pageScale, 100.0));
+                            const qreal halfWidth = segmentPen.widthF() / 2.0 + 1.0;
+                            if (qMax(start.x(), end.x()) + halfWidth < 0 || qMin(start.x(), end.x()) - halfWidth > imageWidth
+                                || qMax(start.y(), end.y()) + halfWidth < 0 || qMin(start.y(), end.y()) - halfWidth > imageHeight) {
+                                continue;
+                            }
                             painter.setPen(segmentPen);
-                            painter.drawLine(QPointF(path[pointIndex - 1].x * imageWidth, path[pointIndex - 1].y * imageHeight),
-                                             QPointF(path[pointIndex].x * imageWidth, path[pointIndex].y * imageHeight));
+                            painter.drawLine(start, end);
                         }
                     } else {
+                        // normalize page point to image
+                        NormalizedPath path;
+                        for (const Okular::NormalizedPoint &inkPoint : inkPath) {
+                            const Okular::NormalizedPoint point( //
+                                (inkPoint.x - xOffset) * xScale,
+                                (inkPoint.y - yOffset) * yScale);
+                            path.append(point);
+                        }
                         // PDF-loaded annotations have no session pressure data.
                         drawShapeOnImage(backImage, path, false, inkPen, QBrush(), pageScale);
                     }

@@ -43,7 +43,7 @@ static const int handleShortSize = 6;
 static const int handlePadding = handleLongSize / 2;
 static const int handleHitExpansion = 4;
 static const int rotateHandleOffset = 12;
-static const int rotateHandleSize = 14;
+static const int rotateHandleSize = 20;
 
 static QTransform pageRotationMatrixFor(Okular::Rotation rotation)
 {
@@ -74,6 +74,14 @@ static double normalizedAngleDelta(double delta)
         delta += 2.0 * M_PI;
     }
     return delta;
+}
+
+static double snapRotationAngle(double angle, bool forceSnap)
+{
+    constexpr double step = M_PI / 12.0;
+    constexpr double tolerance = M_PI / 36.0;
+    const double snappedAngle = std::round(angle / step) * step;
+    return forceSnap || std::abs(angle - snappedAngle) <= tolerance ? snappedAngle : angle;
 }
 
 static QCursor rotationCursor()
@@ -107,6 +115,42 @@ static QCursor rotationCursor()
     cursor = QCursor(pixmap, 12, 12);
     return cursor;
 }
+
+static void paintRotationHandle(QPainter *painter, const QRect &handleRect)
+{
+    painter->save();
+    painter->setPen(QPen(QColor(55, 76, 90), 1));
+    painter->setBrush(Qt::white);
+    painter->drawEllipse(handleRect);
+
+    painter->translate(handleRect.topLeft());
+    painter->scale(handleRect.width() / 24.0, handleRect.height() / 24.0);
+    painter->setPen(QPen(QColor(35, 35, 35), 2.0, Qt::SolidLine, Qt::RoundCap));
+    painter->setBrush(Qt::NoBrush);
+    painter->drawArc(QRectF(4.5, 4.5, 15.0, 15.0), 60 * 16, 270 * 16);
+
+    QPainterPath arrow;
+    arrow.moveTo(18.5, 4.0);
+    arrow.lineTo(21.0, 9.0);
+    arrow.lineTo(15.5, 8.0);
+    arrow.closeSubpath();
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(35, 35, 35));
+    painter->drawPath(arrow);
+    painter->restore();
+}
+
+static void paintRotationAngleLabel(QPainter *painter, const QRectF &bounds, double angle)
+{
+    const QString label = QStringLiteral("%1°").arg(qRadiansToDegrees(angle), 0, 'f', 1);
+    const QRectF labelRect(bounds.right() + 8.0, bounds.center().y() - 11.0, 76.0, 22.0);
+    painter->setPen(QPen(QColor(55, 76, 90), 1));
+    painter->setBrush(QColor(255, 255, 255, 230));
+    painter->drawRoundedRect(labelRect, 5, 5);
+    painter->setPen(Qt::black);
+    painter->drawText(labelRect, Qt::AlignCenter, label);
+}
+
 static QPointF annotationPagePoint(const Okular::NormalizedPoint &point, double width, double height)
 {
     return QPointF(point.x * width, point.y * height);
@@ -620,46 +664,20 @@ bool MouseAnnotation::selectionCanBeRotated() const
            });
 }
 
-QRect MouseAnnotation::getGroupRotateHandleRect(ResizeHandle corner) const
+QRect MouseAnnotation::getGroupRotateHandleRect() const
 {
     const QRect boundingRect = selectedBoundingRect();
     if (boundingRect.isNull()) {
         return {};
     }
 
-    QPointF cornerPoint;
-    switch (corner) {
-    case RH_TopLeft:
-        cornerPoint = boundingRect.topLeft();
-        break;
-    case RH_TopRight:
-        cornerPoint = boundingRect.topRight();
-        break;
-    case RH_BottomRight:
-        cornerPoint = boundingRect.bottomRight();
-        break;
-    case RH_BottomLeft:
-        cornerPoint = boundingRect.bottomLeft();
-        break;
-    default:
-        return {};
-    }
-
-    const QPointF center = boundingRect.center();
-    QPointF direction = cornerPoint - center;
-    const double length = std::hypot(direction.x(), direction.y());
-    if (length > 1e-9) {
-        direction /= length;
-    } else {
-        direction = QPointF(1, 1) / std::sqrt(2.0);
-    }
-    const QPointF handleCenter = cornerPoint + direction * rotateHandleOffset;
+    const QPointF handleCenter(boundingRect.center().x(), boundingRect.bottom() + rotateHandleOffset);
     return QRect(qRound(handleCenter.x()) - rotateHandleSize / 2, qRound(handleCenter.y()) - rotateHandleSize / 2, rotateHandleSize, rotateHandleSize);
 }
 
-QRect MouseAnnotation::getGroupRotateHandleHitRect(ResizeHandle corner) const
+QRect MouseAnnotation::getGroupRotateHandleHitRect() const
 {
-    return getGroupRotateHandleRect(corner).adjusted(-handleHitExpansion, -handleHitExpansion, handleHitExpansion, handleHitExpansion);
+    return getGroupRotateHandleRect().adjusted(-handleHitExpansion, -handleHitExpansion, handleHitExpansion, handleHitExpansion);
 }
 
 Okular::NormalizedPoint MouseAnnotation::displayPointToFramePoint(const QPointF &pageItemPoint) const
@@ -932,26 +950,13 @@ void MouseAnnotation::routePaint(QPainter *painter, const QRect paintRect)
                 }
             }
             if (!isModified() && selectionCanBeRotated()) {
-                painter->setPen(QPen(QColor(55, 76, 90), 1));
-                painter->setBrush(Qt::NoBrush);
-                const ResizeHandle corners[] = { RH_TopLeft, RH_TopRight, RH_BottomRight, RH_BottomLeft };
-                for (const ResizeHandle corner : corners) {
-                    const QRect handleRect = getGroupRotateHandleRect(corner);
-                    if (!handleRect.isNull()) {
-                        painter->drawEllipse(handleRect.adjusted(2, 2, -2, -2));
-                        painter->drawArc(handleRect.adjusted(1, 1, -1, -1), 35 * 16, 250 * 16);
-                    }
+                const QRect handleRect = getGroupRotateHandleRect();
+                if (!handleRect.isNull()) {
+                    paintRotationHandle(painter, handleRect);
                 }
             }
             if (isRotating()) {
-                const QString label = QStringLiteral("%1°").arg(qRadiansToDegrees(m_rotationDisplayAngle), 0, 'f', 1);
-                const QPointF labelCenter = m_rotationCenterDisplay + QPointF(0, -boundingRect.height() / 2.0 - 28.0);
-                const QRectF labelRect(labelCenter.x() - 38, labelCenter.y() - 11, 76, 22);
-                painter->setPen(QPen(QColor(55, 76, 90), 1));
-                painter->setBrush(QColor(255, 255, 255, 230));
-                painter->drawRoundedRect(labelRect, 5, 5);
-                painter->setPen(Qt::black);
-                painter->drawText(labelRect, Qt::AlignCenter, label);
+                paintRotationAngleLabel(painter, boundingRect, m_rotationDisplayAngle);
             }
             painter->restore();
         }
@@ -986,7 +991,11 @@ void MouseAnnotation::routePaint(QPainter *painter, const QRect paintRect)
      */
     const QRect boundingRect = Okular::AnnotationUtils::annotationGeometry(m_focusedAnnotation.annotation, m_focusedAnnotation.pageViewItem->uncroppedWidth(), m_focusedAnnotation.pageViewItem->uncroppedHeight());
 
-    if (!paintRect.intersects(boundingRect.translated(m_focusedAnnotation.pageViewItem->uncroppedGeometry().topLeft()).adjusted(-handlePadding, -handlePadding, handlePadding, handlePadding))) {
+    int paintPadding = handlePadding;
+    if (isFocused() && m_focusedAnnotation.annotation->canBeRotated()) {
+        paintPadding = qMax(paintPadding, rotateHandleOffset + rotateHandleSize / 2 + handleHitExpansion + 2);
+    }
+    if (!paintRect.intersects(boundingRect.translated(m_focusedAnnotation.pageViewItem->uncroppedGeometry().topLeft()).adjusted(-paintPadding, -paintPadding, paintPadding, paintPadding))) {
         /* Our selection rectangle is not in a region that needs to be (re-)drawn. */
         return;
     }
@@ -1020,28 +1029,15 @@ void MouseAnnotation::routePaint(QPainter *painter, const QRect paintRect)
     }
 
     if (isFocused() && m_focusedAnnotation.annotation->canBeRotated()) {
-        painter->setPen(QPen(QColor(55, 76, 90), 1));
-        painter->setBrush(Qt::NoBrush);
-        const ResizeHandle corners[] = { RH_TopLeft, RH_TopRight, RH_BottomRight, RH_BottomLeft };
-        for (const ResizeHandle corner : corners) {
-            const QRect handleRect = getRotateHandleRect(corner, m_focusedAnnotation);
-            if (!handleRect.isNull()) {
-                painter->drawEllipse(handleRect.adjusted(2, 2, -2, -2));
-                painter->drawArc(handleRect.adjusted(1, 1, -1, -1), 35 * 16, 250 * 16);
-            }
+        const QRect handleRect = getRotateHandleRect(m_focusedAnnotation);
+        if (!handleRect.isNull()) {
+            paintRotationHandle(painter, handleRect);
         }
     }
 
     if (isRotating()) {
         const QRectF outlineBounds = Okular::AnnotationUtils::annotationOutline(m_focusedAnnotation.annotation, m_focusedAnnotation.pageViewItem->uncroppedWidth(), m_focusedAnnotation.pageViewItem->uncroppedHeight()).boundingRect();
-        const QString label = QStringLiteral("%1°").arg(qRadiansToDegrees(m_rotationDisplayAngle), 0, 'f', 1);
-        const QPointF labelCenter = outlineBounds.center() + QPointF(0, -outlineBounds.height() / 2.0 - 28.0);
-        const QRectF labelRect(labelCenter.x() - 38, labelCenter.y() - 11, 76, 22);
-        painter->setPen(QPen(QColor(55, 76, 90), 1));
-        painter->setBrush(QColor(255, 255, 255, 230));
-        painter->drawRoundedRect(labelRect, 5, 5);
-        painter->setPen(Qt::black);
-        painter->drawText(labelRect, Qt::AlignCenter, label);
+        paintRotationAngleLabel(painter, outlineBounds, m_rotationDisplayAngle);
     }
     painter->restore();
 }
@@ -1362,6 +1358,9 @@ void MouseAnnotation::setState(MouseAnnotationState state, const AnnotationDescr
 
     /* qDebug() << "setState: enter " << state; */
     m_state = state;
+    if (isRotating()) {
+        m_pageView->viewport()->update();
+    }
     m_pageView->updateCursor();
     Q_EMIT selectionChanged();
 }
@@ -1433,10 +1432,7 @@ void MouseAnnotation::performCommand(const QPoint newPos, Qt::KeyboardModifiers 
         const QPointF mousePagePoint = QPointF(newPos - pageViewItemRect.topLeft());
         const double currentAngle = std::atan2(mousePagePoint.y() - center.y(), mousePagePoint.x() - center.x());
         double totalDelta = normalizedAngleDelta(currentAngle - m_rotationStartMouseAngle);
-        if (modifiers & Qt::ShiftModifier) {
-            const double step = M_PI / 12.0;
-            totalDelta = std::round(totalDelta / step) * step;
-        }
+        totalDelta = snapRotationAngle(totalDelta, (modifiers & Qt::ShiftModifier) != Qt::NoModifier);
         m_rotationDisplayAngle = totalDelta;
         applyLiveRotation(totalDelta);
     } else if (isResized()) {
@@ -1957,22 +1953,9 @@ MouseAnnotation::ResizeHandle MouseAnnotation::getHandleAt(const QPoint eventPos
     ResizeHandle selected = RH_None;
 
     if (ad.annotation->canBeRotated()) {
-        qint64 bestDistance = std::numeric_limits<qint64>::max();
-        const ResizeHandle corners[] = { RH_TopLeft, RH_TopRight, RH_BottomRight, RH_BottomLeft };
-        for (const ResizeHandle corner : corners) {
-            const QRect rect = getRotateHandleHitRect(corner, ad);
-            if (rect.isNull() || !rect.contains(eventPos)) {
-                continue;
-            }
-            const QPoint delta = rect.center() - eventPos;
-            const qint64 distance = qint64(delta.x()) * delta.x() + qint64(delta.y()) * delta.y();
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                selected = RH_Rotate;
-            }
-        }
-        if (selected == RH_Rotate) {
-            return selected;
+        const QRect rect = getRotateHandleHitRect(ad);
+        if (!rect.isNull() && rect.contains(eventPos)) {
+            return RH_Rotate;
         }
     }
 
@@ -2018,22 +2001,9 @@ MouseAnnotation::ResizeHandle MouseAnnotation::getSelectionHandleAt(const QPoint
     ResizeHandle selected = RH_None;
 
     if (selectionCanBeRotated()) {
-        qint64 bestDistance = std::numeric_limits<qint64>::max();
-        const ResizeHandle corners[] = { RH_TopLeft, RH_TopRight, RH_BottomRight, RH_BottomLeft };
-        for (const ResizeHandle corner : corners) {
-            const QRect hitRect = getGroupRotateHandleHitRect(corner);
-            if (hitRect.isNull() || !hitRect.contains(eventPos)) {
-                continue;
-            }
-            const QPoint delta = hitRect.center() - eventPos;
-            const qint64 distance = qint64(delta.x()) * delta.x() + qint64(delta.y()) * delta.y();
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                selected = RH_Rotate;
-            }
-        }
-        if (selected == RH_Rotate) {
-            return selected;
+        const QRect hitRect = getGroupRotateHandleHitRect();
+        if (!hitRect.isNull() && hitRect.contains(eventPos)) {
+            return RH_Rotate;
         }
     }
 
@@ -2098,28 +2068,21 @@ static QPointF handlePointOnOutline(const QPolygonF &outline, MouseAnnotation::R
     }
 }
 
-QRect MouseAnnotation::getRotateHandleRect(ResizeHandle corner, const AnnotationDescription &ad) const
+QRect MouseAnnotation::getRotateHandleRect(const AnnotationDescription &ad) const
 {
     const QPolygonF outline = Okular::AnnotationUtils::annotationOutline(ad.annotation, ad.pageViewItem->uncroppedWidth(), ad.pageViewItem->uncroppedHeight());
     if (outline.size() < 4) {
         return {};
     }
 
-    const QPointF cornerPoint = handlePointOnOutline(outline, corner);
-    QPointF direction = cornerPoint - outline.boundingRect().center();
-    const double length = std::hypot(direction.x(), direction.y());
-    if (length > 1e-9) {
-        direction /= length;
-    } else {
-        direction = QPointF(1, 1) / std::sqrt(2.0);
-    }
-    const QPointF handleCenter = cornerPoint + direction * rotateHandleOffset;
+    const QRectF bounds = outline.boundingRect();
+    const QPointF handleCenter(bounds.center().x(), bounds.bottom() + rotateHandleOffset);
     return QRect(qRound(handleCenter.x()) - rotateHandleSize / 2, qRound(handleCenter.y()) - rotateHandleSize / 2, rotateHandleSize, rotateHandleSize);
 }
 
-QRect MouseAnnotation::getRotateHandleHitRect(ResizeHandle corner, const AnnotationDescription &ad) const
+QRect MouseAnnotation::getRotateHandleHitRect(const AnnotationDescription &ad) const
 {
-    return getRotateHandleRect(corner, ad).adjusted(-handleHitExpansion, -handleHitExpansion, handleHitExpansion, handleHitExpansion);
+    return getRotateHandleRect(ad).adjusted(-handleHitExpansion, -handleHitExpansion, handleHitExpansion, handleHitExpansion);
 }
 
 /* Get the rectangle for a specified resizie handle. */

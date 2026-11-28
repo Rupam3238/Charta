@@ -24,6 +24,7 @@
 #include <float.h>
 
 #include <algorithm>
+#include <limits>
 
 // local includes
 #include "action.h"
@@ -36,6 +37,11 @@
 #include <functional>
 
 using namespace Okular;
+
+static QString preciseNumber(double value)
+{
+    return QString::number(value, 'g', std::numeric_limits<double>::max_digits10);
+}
 
 /**
  * True, if point @p c lies to the left of the vector from @p a to @p b
@@ -1263,16 +1269,16 @@ void Annotation::store(QDomNode &annNode, QDomDocument &document) const
         e.setAttribute(QStringLiteral("color"), d->m_style.color().name(QColor::HexArgb));
     }
     if (d->m_style.opacity() != 1.0) {
-        e.setAttribute(QStringLiteral("opacity"), QString::number(d->m_style.opacity()));
+        e.setAttribute(QStringLiteral("opacity"), preciseNumber(d->m_style.opacity()));
     }
 
     // Sub-Node-1 - boundary
     QDomElement bE = document.createElement(QStringLiteral("boundary"));
     e.appendChild(bE);
-    bE.setAttribute(QStringLiteral("l"), QString::number(d->m_boundary.left));
-    bE.setAttribute(QStringLiteral("t"), QString::number(d->m_boundary.top));
-    bE.setAttribute(QStringLiteral("r"), QString::number(d->m_boundary.right));
-    bE.setAttribute(QStringLiteral("b"), QString::number(d->m_boundary.bottom));
+    bE.setAttribute(QStringLiteral("l"), preciseNumber(d->m_boundary.left));
+    bE.setAttribute(QStringLiteral("t"), preciseNumber(d->m_boundary.top));
+    bE.setAttribute(QStringLiteral("r"), preciseNumber(d->m_boundary.right));
+    bE.setAttribute(QStringLiteral("b"), preciseNumber(d->m_boundary.bottom));
 
     const AnnotationFrame frame = this->frame();
     const double boundaryWidth = d->m_boundary.right - d->m_boundary.left;
@@ -1282,19 +1288,19 @@ void Annotation::store(QDomNode &annNode, QDomDocument &document) const
         QDomElement gE = document.createElement(QStringLiteral("geometry"));
         e.appendChild(gE);
         gE.setAttribute(QStringLiteral("version"), QStringLiteral("1"));
-        gE.setAttribute(QStringLiteral("rotation"), QString::number(qRadiansToDegrees(frame.rotation), 'f', 6));
-        gE.setAttribute(QStringLiteral("width"), QString::number(frame.size.width(), 'f', 12));
-        gE.setAttribute(QStringLiteral("height"), QString::number(frame.size.height(), 'f', 12));
+        gE.setAttribute(QStringLiteral("rotation"), preciseNumber(qRadiansToDegrees(frame.rotation)));
+        gE.setAttribute(QStringLiteral("width"), preciseNumber(frame.size.width()));
+        gE.setAttribute(QStringLiteral("height"), preciseNumber(frame.size.height()));
     }
 
     // Sub-Node-2 - penStyle
     if (d->m_style.width() != 1 || d->m_style.lineStyle() != Solid || d->m_style.xCorners() != 0 || d->m_style.yCorners() != 0.0 || d->m_style.marks() != 3 || d->m_style.spaces() != 0) {
         QDomElement psE = document.createElement(QStringLiteral("penStyle"));
         e.appendChild(psE);
-        psE.setAttribute(QStringLiteral("width"), QString::number(d->m_style.width()));
+        psE.setAttribute(QStringLiteral("width"), preciseNumber(d->m_style.width()));
         psE.setAttribute(QStringLiteral("style"), (int)d->m_style.lineStyle());
-        psE.setAttribute(QStringLiteral("xcr"), QString::number(d->m_style.xCorners()));
-        psE.setAttribute(QStringLiteral("ycr"), QString::number(d->m_style.yCorners()));
+        psE.setAttribute(QStringLiteral("xcr"), preciseNumber(d->m_style.xCorners()));
+        psE.setAttribute(QStringLiteral("ycr"), preciseNumber(d->m_style.yCorners()));
         psE.setAttribute(QStringLiteral("marks"), d->m_style.marks());
         psE.setAttribute(QStringLiteral("spaces"), d->m_style.spaces());
     }
@@ -1304,7 +1310,7 @@ void Annotation::store(QDomNode &annNode, QDomDocument &document) const
         QDomElement peE = document.createElement(QStringLiteral("penEffect"));
         e.appendChild(peE);
         peE.setAttribute(QStringLiteral("effect"), (int)d->m_style.lineEffect());
-        peE.setAttribute(QStringLiteral("intensity"), QString::number(d->m_style.effectIntensity()));
+        peE.setAttribute(QStringLiteral("intensity"), preciseNumber(d->m_style.effectIntensity()));
     }
 
     // Sub-Node-4 - window
@@ -1312,8 +1318,8 @@ void Annotation::store(QDomNode &annNode, QDomDocument &document) const
         QDomElement wE = document.createElement(QStringLiteral("window"));
         e.appendChild(wE);
         wE.setAttribute(QStringLiteral("flags"), d->m_window.flags());
-        wE.setAttribute(QStringLiteral("top"), QString::number(d->m_window.topLeft().x));
-        wE.setAttribute(QStringLiteral("left"), QString::number(d->m_window.topLeft().y));
+        wE.setAttribute(QStringLiteral("top"), preciseNumber(d->m_window.topLeft().x));
+        wE.setAttribute(QStringLiteral("left"), preciseNumber(d->m_window.topLeft().y));
         wE.setAttribute(QStringLiteral("width"), d->m_window.width());
         wE.setAttribute(QStringLiteral("height"), d->m_window.height());
         wE.setAttribute(QStringLiteral("title"), d->m_window.title());
@@ -1373,11 +1379,16 @@ void Annotation::setAnnotationProperties(const QDomNode &node)
     d_ptr->m_flags = d_ptr->m_flags | internalFlags;
     d_ptr->m_disposeFunc = disposeFunc;
 
-    // Rebuild the derived AABB now that the page dimensions are known.  For
-    // unrotated legacy XML this is a no-op; for rotated frames it repairs any
-    // rounding difference between the stored boundary and local size.
+    // Rebuild the AABB only when the stored frame differs from the boundary.
+    // Recomputing a plain unrotated boundary can introduce rounding drift on
+    // every property undo/redo.
     if (d_ptr->m_page && d_ptr->m_frameInitialized) {
-        d_ptr->recomputeBoundaryFromFrame();
+        const double boundaryWidth = d_ptr->m_boundary.right - d_ptr->m_boundary.left;
+        const double boundaryHeight = d_ptr->m_boundary.bottom - d_ptr->m_boundary.top;
+        if (!qFuzzyIsNull(d_ptr->m_rotation) || !qFuzzyCompare(d_ptr->m_frameSize.width() + 1.0, boundaryWidth + 1.0)
+            || !qFuzzyCompare(d_ptr->m_frameSize.height() + 1.0, boundaryHeight + 1.0)) {
+            d_ptr->recomputeBoundaryFromFrame();
+        }
     }
 
     // Transform annotation to current page rotation
@@ -1875,12 +1886,12 @@ void TextAnnotation::store(QDomNode &node, QDomDocument &document) const
     if (d->m_inplaceCallout[0].x != 0.0) {
         QDomElement calloutElement = document.createElement(QStringLiteral("callout"));
         textElement.appendChild(calloutElement);
-        calloutElement.setAttribute(QStringLiteral("ax"), QString::number(d->m_inplaceCallout[0].x));
-        calloutElement.setAttribute(QStringLiteral("ay"), QString::number(d->m_inplaceCallout[0].y));
-        calloutElement.setAttribute(QStringLiteral("bx"), QString::number(d->m_inplaceCallout[1].x));
-        calloutElement.setAttribute(QStringLiteral("by"), QString::number(d->m_inplaceCallout[1].y));
-        calloutElement.setAttribute(QStringLiteral("cx"), QString::number(d->m_inplaceCallout[2].x));
-        calloutElement.setAttribute(QStringLiteral("cy"), QString::number(d->m_inplaceCallout[2].y));
+        calloutElement.setAttribute(QStringLiteral("ax"), preciseNumber(d->m_inplaceCallout[0].x));
+        calloutElement.setAttribute(QStringLiteral("ay"), preciseNumber(d->m_inplaceCallout[0].y));
+        calloutElement.setAttribute(QStringLiteral("bx"), preciseNumber(d->m_inplaceCallout[1].x));
+        calloutElement.setAttribute(QStringLiteral("by"), preciseNumber(d->m_inplaceCallout[1].y));
+        calloutElement.setAttribute(QStringLiteral("cx"), preciseNumber(d->m_inplaceCallout[2].x));
+        calloutElement.setAttribute(QStringLiteral("cy"), preciseNumber(d->m_inplaceCallout[2].y));
     }
 }
 
@@ -2239,10 +2250,10 @@ void LineAnnotation::store(QDomNode &node, QDomDocument &document) const
         lineElement.setAttribute(QStringLiteral("innerColor"), d->m_lineInnerColor.alpha() == 255 ? d->m_lineInnerColor.name() : d->m_lineInnerColor.name(QColor::HexArgb));
     }
     if (d->m_lineLeadingFwdPt != 0.0) {
-        lineElement.setAttribute(QStringLiteral("leadFwd"), QString::number(d->m_lineLeadingFwdPt));
+        lineElement.setAttribute(QStringLiteral("leadFwd"), preciseNumber(d->m_lineLeadingFwdPt));
     }
     if (d->m_lineLeadingBackPt != 0.0) {
-        lineElement.setAttribute(QStringLiteral("leadBack"), QString::number(d->m_lineLeadingBackPt));
+        lineElement.setAttribute(QStringLiteral("leadBack"), preciseNumber(d->m_lineLeadingBackPt));
     }
     if (d->m_lineShowCaption) {
         lineElement.setAttribute(QStringLiteral("showCaption"), d->m_lineShowCaption);
@@ -2259,8 +2270,8 @@ void LineAnnotation::store(QDomNode &node, QDomDocument &document) const
             const NormalizedPoint &p = *it;
             QDomElement pElement = document.createElement(QStringLiteral("point"));
             lineElement.appendChild(pElement);
-            pElement.setAttribute(QStringLiteral("x"), QString::number(p.x));
-            pElement.setAttribute(QStringLiteral("y"), QString::number(p.y));
+            pElement.setAttribute(QStringLiteral("x"), preciseNumber(p.x));
+            pElement.setAttribute(QStringLiteral("y"), preciseNumber(p.y));
             ++it; // to avoid loop
         }
     }
@@ -2824,14 +2835,14 @@ void HighlightAnnotation::store(QDomNode &node, QDomDocument &document) const
         QDomElement quadElement = document.createElement(QStringLiteral("quad"));
         hlElement.appendChild(quadElement);
         const Quad &q = *it;
-        quadElement.setAttribute(QStringLiteral("ax"), QString::number(q.point(0).x));
-        quadElement.setAttribute(QStringLiteral("ay"), QString::number(q.point(0).y));
-        quadElement.setAttribute(QStringLiteral("bx"), QString::number(q.point(1).x));
-        quadElement.setAttribute(QStringLiteral("by"), QString::number(q.point(1).y));
-        quadElement.setAttribute(QStringLiteral("cx"), QString::number(q.point(2).x));
-        quadElement.setAttribute(QStringLiteral("cy"), QString::number(q.point(2).y));
-        quadElement.setAttribute(QStringLiteral("dx"), QString::number(q.point(3).x));
-        quadElement.setAttribute(QStringLiteral("dy"), QString::number(q.point(3).y));
+        quadElement.setAttribute(QStringLiteral("ax"), preciseNumber(q.point(0).x));
+        quadElement.setAttribute(QStringLiteral("ay"), preciseNumber(q.point(0).y));
+        quadElement.setAttribute(QStringLiteral("bx"), preciseNumber(q.point(1).x));
+        quadElement.setAttribute(QStringLiteral("by"), preciseNumber(q.point(1).y));
+        quadElement.setAttribute(QStringLiteral("cx"), preciseNumber(q.point(2).x));
+        quadElement.setAttribute(QStringLiteral("cy"), preciseNumber(q.point(2).y));
+        quadElement.setAttribute(QStringLiteral("dx"), preciseNumber(q.point(3).x));
+        quadElement.setAttribute(QStringLiteral("dy"), preciseNumber(q.point(3).y));
         if (q.capStart()) {
             quadElement.setAttribute(QStringLiteral("start"), 1);
         }
@@ -3415,7 +3426,7 @@ void InkAnnotation::store(QDomNode &node, QDomDocument &document) const
     // The pressure profile is kept in the properties snapshot so that undo/redo of a property change restores it
     const bool storePressures = d->m_sessionPressureStrokeWidth > 0.0 && d->pressuresMatchPaths(d->m_sessionPressures);
     if (storePressures) {
-        inkElement.setAttribute(QStringLiteral("pressureWidth"), QString::number(d->m_sessionPressureStrokeWidth, 'g', 10));
+        inkElement.setAttribute(QStringLiteral("pressureWidth"), preciseNumber(d->m_sessionPressureStrokeWidth));
     }
 
     int pathIndex = 0;
@@ -3428,7 +3439,7 @@ void InkAnnotation::store(QDomNode &node, QDomDocument &document) const
             const QList<qreal> &pressurePath = d->m_sessionPressures.at(pathIndex);
             values.reserve(pressurePath.size());
             for (qreal pressure : pressurePath) {
-                values.append(QString::number(pressure, 'g', 6));
+                values.append(preciseNumber(pressure));
             }
             pathElement.setAttribute(QStringLiteral("pressures"), values.join(QLatin1Char(' ')));
         }
@@ -3436,8 +3447,8 @@ void InkAnnotation::store(QDomNode &node, QDomDocument &document) const
         for (const NormalizedPoint &point : path) {
             QDomElement pointElement = document.createElement(QStringLiteral("point"));
             pathElement.appendChild(pointElement);
-            pointElement.setAttribute(QStringLiteral("x"), QString::number(point.x));
-            pointElement.setAttribute(QStringLiteral("y"), QString::number(point.y));
+            pointElement.setAttribute(QStringLiteral("x"), preciseNumber(point.x));
+            pointElement.setAttribute(QStringLiteral("y"), preciseNumber(point.y));
         }
     }
 }
@@ -3503,6 +3514,11 @@ void InkAnnotationPrivate::adjust(const NormalizedPoint &deltaCoord1, const Norm
 {
     const NormalizedRect oldBoundary = m_boundary;
     AnnotationPrivate::adjust(deltaCoord1, deltaCoord2);
+    if (m_sessionPressureStrokeWidth > 0.0 && oldBoundary.width() > 1e-12 && oldBoundary.height() > 1e-12) {
+        const double scaleX = (m_boundary.right - m_boundary.left) / oldBoundary.width();
+        const double scaleY = (m_boundary.bottom - m_boundary.top) / oldBoundary.height();
+        m_sessionPressureStrokeWidth *= std::sqrt(std::abs(scaleX * scaleY));
+    }
     for (QList<NormalizedPoint> &path : m_inkPaths) {
         scaleLinePoints(path, oldBoundary, m_boundary);
     }

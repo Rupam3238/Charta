@@ -411,6 +411,8 @@ void AnnotationToolBarTest::testMomentaryToolSwitching()
     QVERIFY(pan->isChecked());
     QTest::keyRelease(view->viewport(), Qt::Key_Space);
     QVERIFY(pen->isChecked());
+    QTest::keyClick(shell, Qt::Key_E);
+    QVERIFY(eraser->isChecked());
 }
 
 void AnnotationToolBarTest::testAnnotationToolBarActionsEnabledState()

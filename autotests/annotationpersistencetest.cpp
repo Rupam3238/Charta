@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QImage>
 #include <QMimeDatabase>
+#include <QPainter>
+#include <QPixmap>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
@@ -18,10 +20,12 @@
 #include "../core/annotations.h"
 #include "../core/document.h"
 #include "../core/page.h"
+#include "../gui/pagepainter.h"
 #include "../settings_core.h"
 
 #include <cmath>
 #include <memory>
+#include <numbers>
 
 namespace
 {
@@ -295,6 +299,9 @@ private Q_SLOTS:
     void repeatedSaveReopenDoesNotDrift();
     void moveAfterRotationKeepsAngleAndSize();
     void propertyChangeAfterRotationKeepsFrame();
+    void resizedInkPropertyUndoPreservesAppearance();
+    void groupInkResizeReleasePreservesGeometry();
+    void pressureInkPartialPaintMatchesFullPaint();
     void fixedRotationAndDenyWriteBlockRotation();
     void rendersRotatedGeomAtExpectedPosition_data();
     void rendersRotatedGeomAtExpectedPosition();
@@ -579,6 +586,243 @@ void AnnotationPersistenceTest::propertyChangeAfterRotationKeepsFrame()
     const Okular::AnnotationFrame reopenedFrame = reopenedAnnotation->frame();
     QVERIFY2(angleDistance(frameAngleDegrees(reopenedFrame), frameAngleDegrees(rotatedFrame)) < 0.01, "reopened angle changed after property edit");
     QCOMPARE(reopenedAnnotation->style().color(), QColor(20, 40, 230));
+}
+
+void AnnotationPersistenceTest::resizedInkPropertyUndoPreservesAppearance()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("source.pdf"));
+    const QString resizedOutput = directory.filePath(QStringLiteral("resized.pdf"));
+    const QString undoneOutput = directory.filePath(QStringLiteral("resized-property-undone.pdf"));
+    writePdf(source, 0);
+
+    std::unique_ptr<Okular::Document> document = openDocument(source);
+    QVERIFY(document);
+    const Okular::Page *page = document->page(0);
+    QVERIFY(page);
+
+    auto *ink = new Okular::InkAnnotation();
+    ink->setUniqueName(QStringLiteral("resize-property-undo"));
+    ink->style().setColor(QColor(220, 30, 30));
+    ink->style().setWidth(6.0);
+    const QList<Okular::NormalizedPoint> points = {
+        Okular::NormalizedPoint(0.3, 0.35),
+        Okular::NormalizedPoint(0.38, 0.30),
+        Okular::NormalizedPoint(0.47, 0.39),
+        Okular::NormalizedPoint(0.58, 0.33),
+    };
+    const QList<qreal> pressures = {0.4, 0.8, 1.0, 0.6};
+    ink->setInkPaths({points});
+    ink->setSessionPressures({pressures}, 6.0);
+    ink->setBoundingRectangle(Okular::NormalizedRect(0.28, 0.27, 0.61, 0.43));
+    const QByteArray appearance = QByteArrayLiteral("q\n1 0 0 rg\n0 20 m\n50 0 l\n100 45 l\n160 10 l\n175 30 l\n100 70 l\n45 35 l\n0 20 l\nh\nf\nQ\n");
+    ink->setAppearanceStream(appearance, QRectF(0, 0, 180, 80));
+    document->addPageAnnotation(0, ink);
+
+    const Okular::Document::AnnotationAdjustItem resizeItem {0,
+                                                               ink,
+                                                               Okular::NormalizedPoint(-0.02, -0.01),
+                                                               Okular::NormalizedPoint(0.05, 0.04)};
+    document->adjustAnnotationsLive({resizeItem});
+    document->commitAnnotationAdjust({resizeItem});
+
+    const QList<double> shapeAfterResize = shapeSignature(ink, page);
+    const Okular::NormalizedRect boundsAfterResize = ink->boundingRectangle();
+    const auto pressuresAfterResize = ink->sessionPressures();
+    const QByteArray appearanceAfterResize = ink->appearanceStream();
+    QVERIFY(!appearanceAfterResize.isEmpty());
+    const QString resizedSaveError = saveDocument(document.get(), resizedOutput);
+    QVERIFY2(resizedSaveError.isEmpty(), qPrintable(resizedSaveError));
+
+    document->prepareToModifyAnnotationProperties(ink);
+    ink->style().setColor(QColor(20, 40, 230));
+    document->modifyPageAnnotationProperties(0, ink);
+    QVERIFY2(signaturesEqual(shapeSignature(ink, page), shapeAfterResize), "Changing ink color altered resized ink geometry");
+    document->undo();
+
+    QCOMPARE(ink->style().color(), QColor(220, 30, 30));
+    QCOMPARE(ink->boundingRectangle().left, boundsAfterResize.left);
+    QCOMPARE(ink->boundingRectangle().top, boundsAfterResize.top);
+    QCOMPARE(ink->boundingRectangle().right, boundsAfterResize.right);
+    QCOMPARE(ink->boundingRectangle().bottom, boundsAfterResize.bottom);
+    QVERIFY2(signaturesEqual(shapeSignature(ink, page), shapeAfterResize), "Undoing a color change altered resized ink geometry");
+    QCOMPARE(ink->sessionPressures(), pressuresAfterResize);
+    QCOMPARE(ink->appearanceStream(), appearanceAfterResize);
+    const QString undoneSaveError = saveDocument(document.get(), undoneOutput);
+    QVERIFY2(undoneSaveError.isEmpty(), qPrintable(undoneSaveError));
+    document.reset();
+
+    const auto renderPage = [](const QString &fileName) {
+        std::unique_ptr<Poppler::Document> pdf(Poppler::Document::load(fileName));
+        if (!pdf) {
+            return QImage();
+        }
+        std::unique_ptr<Poppler::Page> renderedPage(pdf->page(0));
+        return renderedPage ? renderedPage->renderToImage(72, 72) : QImage();
+    };
+    const QImage resizedImage = renderPage(resizedOutput);
+    const QImage undoneImage = renderPage(undoneOutput);
+    QVERIFY(!resizedImage.isNull());
+    QVERIFY(!undoneImage.isNull());
+    QVERIFY2(resizedImage == undoneImage, "Undoing a color change altered a resized ink annotation's appearance");
+}
+
+void AnnotationPersistenceTest::groupInkResizeReleasePreservesGeometry()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("source.pdf"));
+    writePdf(source, 0);
+
+    std::unique_ptr<Okular::Document> document = openDocument(source);
+    QVERIFY(document);
+    const Okular::Page *page = document->page(0);
+    QVERIFY(page);
+
+    auto addInk = [document = document.get()](const QString &name, const QList<Okular::NormalizedPoint> &points, const Okular::NormalizedRect &boundary) {
+        auto *ink = new Okular::InkAnnotation();
+        ink->setUniqueName(name);
+        ink->setInkPaths({points});
+        ink->setSessionPressures({{0.6, 1.0, 0.75}}, 5.0);
+        ink->setBoundingRectangle(boundary);
+        ink->style().setWidth(5.0);
+        document->addPageAnnotation(0, ink);
+        return ink;
+    };
+
+    Okular::InkAnnotation *first = addInk(QStringLiteral("group-first"),
+                                         {Okular::NormalizedPoint(0.20, 0.20), Okular::NormalizedPoint(0.25, 0.14), Okular::NormalizedPoint(0.30, 0.20)},
+                                         Okular::NormalizedRect(0.20, 0.14, 0.30, 0.20));
+    Okular::InkAnnotation *second = addInk(QStringLiteral("group-second"),
+                                          {Okular::NormalizedPoint(0.38, 0.30), Okular::NormalizedPoint(0.43, 0.24), Okular::NormalizedPoint(0.48, 0.30)},
+                                          Okular::NormalizedRect(0.38, 0.24, 0.48, 0.30));
+
+    const QList<Okular::InkAnnotation *> annotations = {first, second};
+    QList<Okular::NormalizedRect> startRects;
+    QList<QList<double>> originalShapes;
+    for (const Okular::InkAnnotation *ink : annotations) {
+        startRects.append(ink->boundingRectangle());
+        originalShapes.append(shapeSignature(ink, page));
+    }
+    const Okular::NormalizedRect groupRect(qMin(startRects.at(0).left, startRects.at(1).left),
+                                           qMin(startRects.at(0).top, startRects.at(1).top),
+                                           qMax(startRects.at(0).right, startRects.at(1).right),
+                                           qMax(startRects.at(0).bottom, startRects.at(1).bottom));
+
+    QList<Okular::Document::AnnotationAdjustItem> totals;
+    for (Okular::InkAnnotation *ink : annotations) {
+        totals.append({0, ink, Okular::NormalizedPoint(), Okular::NormalizedPoint()});
+    }
+    for (const double scale : {1.15, 1.35}) {
+        const Okular::NormalizedRect targetGroup(groupRect.left,
+                                                 groupRect.top,
+                                                 groupRect.left + (groupRect.right - groupRect.left) * scale,
+                                                 groupRect.top + (groupRect.bottom - groupRect.top) * scale);
+        QList<Okular::Document::AnnotationAdjustItem> steps;
+        for (qsizetype index = 0; index < annotations.size(); ++index) {
+            const Okular::NormalizedRect current = annotations.at(index)->boundingRectangle();
+            const Okular::NormalizedRect start = startRects.at(index);
+            const Okular::NormalizedRect target(targetGroup.left + (start.left - groupRect.left) * scale,
+                                                targetGroup.top + (start.top - groupRect.top) * scale,
+                                                targetGroup.left + (start.right - groupRect.left) * scale,
+                                                targetGroup.top + (start.bottom - groupRect.top) * scale);
+            steps.append({0,
+                          annotations.at(index),
+                          Okular::NormalizedPoint(target.left - current.left, target.top - current.top),
+                          Okular::NormalizedPoint(target.right - current.right, target.bottom - current.bottom)});
+        }
+        document->adjustAnnotationsLive(steps);
+        for (qsizetype index = 0; index < steps.size(); ++index) {
+            totals[index].delta1.x += steps.at(index).delta1.x;
+            totals[index].delta1.y += steps.at(index).delta1.y;
+            totals[index].delta2.x += steps.at(index).delta2.x;
+            totals[index].delta2.y += steps.at(index).delta2.y;
+        }
+    }
+
+    const QList<QList<QList<Okular::NormalizedPoint>>> livePaths = {first->inkPaths(), second->inkPaths()};
+    QCOMPARE(first->sessionPressureStrokeWidth(), 5.0 * 1.35);
+    QCOMPARE(second->sessionPressureStrokeWidth(), 5.0 * 1.35);
+    document->commitAnnotationAdjust(totals);
+
+    for (qsizetype index = 0; index < annotations.size(); ++index) {
+        QCOMPARE(annotations.at(index)->sessionPressureStrokeWidth(), 5.0 * 1.35);
+        const auto releasedPaths = annotations.at(index)->inkPaths();
+        QCOMPARE(releasedPaths.size(), livePaths.at(index).size());
+        for (qsizetype pathIndex = 0; pathIndex < releasedPaths.size(); ++pathIndex) {
+            QCOMPARE(releasedPaths.at(pathIndex).size(), livePaths.at(index).at(pathIndex).size());
+            for (qsizetype pointIndex = 0; pointIndex < releasedPaths.at(pathIndex).size(); ++pointIndex) {
+                QCOMPARE(releasedPaths.at(pathIndex).at(pointIndex).x, livePaths.at(index).at(pathIndex).at(pointIndex).x);
+                QCOMPARE(releasedPaths.at(pathIndex).at(pointIndex).y, livePaths.at(index).at(pathIndex).at(pointIndex).y);
+            }
+        }
+    }
+
+    document->undo();
+    document->undo();
+    for (qsizetype index = 0; index < annotations.size(); ++index) {
+        QCOMPARE(annotations.at(index)->sessionPressureStrokeWidth(), 5.0);
+        QVERIFY2(signaturesEqual(shapeSignature(annotations.at(index), page), originalShapes.at(index)), "Undoing a group ink resize changed the original geometry");
+    }
+    document->redo();
+    document->redo();
+    for (const Okular::InkAnnotation *ink : annotations) {
+        QCOMPARE(ink->sessionPressureStrokeWidth(), 5.0 * 1.35);
+    }
+}
+
+void AnnotationPersistenceTest::pressureInkPartialPaintMatchesFullPaint()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("source.pdf"));
+    writePdf(source, 0);
+
+    std::unique_ptr<Okular::Document> document = openDocument(source);
+    QVERIFY(document);
+    auto *page = const_cast<Okular::Page *>(document->page(0));
+    QVERIFY(page);
+
+    constexpr int width = 612;
+    constexpr int height = 792;
+    auto *pagePixmap = new QPixmap(width, height);
+    pagePixmap->fill(Qt::white);
+    page->setPixmap(nullptr, pagePixmap);
+
+    QList<Okular::NormalizedPoint> points;
+    QList<qreal> pressures;
+    constexpr int pointCount = 2000;
+    for (int i = 0; i <= pointCount; ++i) {
+        const qreal fraction = static_cast<qreal>(i) / pointCount;
+        points.append(Okular::NormalizedPoint(0.02 + 0.96 * fraction, 0.5 + 0.18 * std::sin(fraction * 12.0 * std::numbers::pi)));
+        pressures.append(0.3 + 0.7 * (0.5 + 0.5 * std::sin(fraction * 8.0 * std::numbers::pi)));
+    }
+
+    auto *ink = new Okular::InkAnnotation();
+    ink->style().setColor(QColor(220, 30, 30));
+    ink->style().setWidth(6.0);
+    ink->setInkPaths({points});
+    ink->setSessionPressures({pressures}, 6.0);
+    ink->setBoundingRectangle(Okular::NormalizedRect(0.01, 0.3, 0.99, 0.7));
+    document->addPageAnnotation(0, ink);
+
+    QImage fullPaint(width, height, QImage::Format_ARGB32_Premultiplied);
+    fullPaint.fill(Qt::black);
+    {
+        QPainter painter(&fullPaint);
+        PagePainter::paintPageOnPainter(&painter, page, nullptr, PagePainter::Annotations, width, height, fullPaint.rect());
+    }
+
+    QImage partialPaint(width, height, QImage::Format_ARGB32_Premultiplied);
+    partialPaint.fill(Qt::black);
+    const QRect repaintRect(250, 300, 120, 180);
+    {
+        QPainter painter(&partialPaint);
+        PagePainter::paintPageOnPainter(&painter, page, nullptr, PagePainter::Annotations, width, height, repaintRect);
+    }
+
+    QVERIFY2(fullPaint.copy(repaintRect) == partialPaint.copy(repaintRect), "Partial repaint changed the pressure-ink appearance");
 }
 
 

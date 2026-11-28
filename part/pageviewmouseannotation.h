@@ -181,16 +181,16 @@ private:
     QRect getHandleHitRect(ResizeHandle handle, const AnnotationDescription &ad) const;
     QRect getHandleHitRect(ResizeHandle handle, const QRect &boundingRect) const;
     QPolygonF focusedAnnotationOutline() const;
-    QRect getRotateHandleRect(ResizeHandle corner, const AnnotationDescription &ad) const;
-    QRect getRotateHandleHitRect(ResizeHandle corner, const AnnotationDescription &ad) const;
+    QRect getRotateHandleRect(const AnnotationDescription &ad) const;
+    QRect getRotateHandleHitRect(const AnnotationDescription &ad) const;
     QList<Okular::Document::AnnotationRotationItem> rotationItems() const;
     void applyLiveRotation(double totalDelta);
     Okular::AnnotationFrame frameAfterResize(const QPointF &localMouse, bool preserveAspectRatio) const;
     Okular::NormalizedRect resizedRect(const Okular::NormalizedRect &startRect, const QPointF &delta1, const QPointF &delta2, bool preserveAspectRatio) const;
     bool selectionCanBeResized() const;
     bool selectionCanBeRotated() const;
-    QRect getGroupRotateHandleRect(ResizeHandle corner) const;
-    QRect getGroupRotateHandleHitRect(ResizeHandle corner) const;
+    QRect getGroupRotateHandleRect() const;
+    QRect getGroupRotateHandleHitRect() const;
     Okular::NormalizedPoint displayPointToFramePoint(const QPointF &pageItemPoint) const;
     static void handleToAdjust(const QPointF dIn, QPointF &dOut1, QPointF &dOut2, MouseAnnotation::ResizeHandle handle, Okular::Rotation rotation);
     static QPointF rotateInRect(const QPointF rotated, Okular::Rotation rotation);
@@ -229,7 +229,6 @@ private:
     Okular::NormalizedPoint m_moveTotalDelta;
 
     /* Rotation gesture state. */
-    ResizeHandle m_rotateCorner = RH_None;
     QPointF m_rotationCenterDisplay;
     double m_rotationStartMouseAngle = 0.0;
     double m_rotationApplied = 0.0;
