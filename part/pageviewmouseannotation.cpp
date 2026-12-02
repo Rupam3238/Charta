@@ -455,6 +455,13 @@ static bool inkIntersectsLasso(const Okular::InkAnnotation *ink, PageViewItem *p
     return false;
 }
 
+static bool annotationIntersectsSelectionRegion(const Okular::Annotation *annotation, PageViewItem *pageViewItem, const QPainterPath &region, const QRectF &regionBounds)
+{
+    return annotation->subType() == Okular::Annotation::AInk
+        ? inkIntersectsLasso(static_cast<const Okular::InkAnnotation *>(annotation), pageViewItem, region, regionBounds)
+        : region.intersects(annotationLassoGeometry(annotation, pageViewItem));
+}
+
 bool AnnotationDescription::isValid() const
 {
     return (annotation != nullptr);
@@ -813,8 +820,11 @@ void MouseAnnotation::selectAnnotationsInRect(PageViewItem *pageViewItem, const 
 
     if (pageViewItem && !selectionRect.isNull()) {
         const QRect normalizedSelection = selectionRect.normalized();
+        QPainterPath region;
+        region.addRect(normalizedSelection);
+        const QRectF regionBounds = region.boundingRect();
         for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
-            if (Okular::AnnotationUtils::annotationGeometry(annotation, pageViewItem->uncroppedWidth(), pageViewItem->uncroppedHeight()).normalized().intersects(normalizedSelection)) {
+            if (annotationIntersectsSelectionRegion(annotation, pageViewItem, region, regionBounds)) {
                 AnnotationDescription selected;
                 selected.annotation = annotation;
                 selected.pageViewItem = pageViewItem;
@@ -849,10 +859,7 @@ void MouseAnnotation::selectAnnotationsInLasso(PageViewItem *pageViewItem, const
 
     QList<AnnotationDescription> selected;
     for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
-        const bool intersects = annotation->subType() == Okular::Annotation::AInk
-            ? inkIntersectsLasso(static_cast<const Okular::InkAnnotation *>(annotation), pageViewItem, region, regionBounds)
-            : region.intersects(annotationLassoGeometry(annotation, pageViewItem));
-        if (intersects) {
+        if (annotationIntersectsSelectionRegion(annotation, pageViewItem, region, regionBounds)) {
             AnnotationDescription description;
             description.annotation = annotation;
             description.pageViewItem = pageViewItem;
