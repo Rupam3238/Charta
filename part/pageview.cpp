@@ -4305,7 +4305,7 @@ void PageView::setAnnotationSelectionMode(bool enabled)
     setAnnotationSelectionMode(enabled, d->annotationSelectionLassoMode);
 }
 
-void PageView::setAnnotationSelectionMode(bool enabled, bool lassoMode)
+void PageView::setAnnotationSelectionMode(bool enabled, bool lassoMode, bool annotationOnly)
 {
     if (d->annotationSelectionMode && !enabled) {
         const QRect oldLassoBounds = d->annotationSelectionPathBounds.toAlignedRect().adjusted(-2, -2, 2, 2);
@@ -4321,6 +4321,7 @@ void PageView::setAnnotationSelectionMode(bool enabled, bool lassoMode)
     if (enabled) {
         d->annotationSelectionLassoMode = lassoMode;
     }
+    d->mouseAnnotation->setAnnotationOnlySelection(enabled && annotationOnly);
     updateAnnotationSelectionPanel();
     updateCursor();
 }

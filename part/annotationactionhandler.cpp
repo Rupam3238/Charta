@@ -652,6 +652,7 @@ public:
     KToggleAction *aToolBarVisibility;
     KToggleAction *aSelectTool;
     KToggleAction *aLassoSelectTool = nullptr;
+    KToggleAction *aAnnotationOnlySelectTool = nullptr;
     ToggleActionMenu *aSelectTools = nullptr;
     KToggleAction *aCompactMode = nullptr;
     KToggleAction *aEraserTool;
@@ -1906,9 +1907,11 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
     KToggleAction *aPopupNote = new KToggleAction(QIcon::fromTheme(QStringLiteral("edit-comment")), i18nc("@action:intoolbar Annotation tool", "Popup Note"), this);
     d->aSelectTool = new KToggleAction(QIcon::fromTheme(QStringLiteral("edit-select-all")), i18nc("@action:intoolbar Drawing tool", "Select"), this);
     d->aLassoSelectTool = new KToggleAction(QIcon::fromTheme(QStringLiteral("edit-select-lasso")), i18nc("@action:intoolbar Drawing tool", "Lasso Select"), this);
+    d->aAnnotationOnlySelectTool = new KToggleAction(QIcon::fromTheme(QStringLiteral("edit-select-all")), i18nc("@action:intoolbar Drawing tool", "Select Annotations Only"), this);
     d->aSelectTools = new ToggleActionMenu(i18nc("@action:intoolbar Drawing tool", "Selection Tool"), this);
     d->aSelectTools->setPopupMode(QToolButton::MenuButtonPopup);
     d->aSelectTools->addAction(d->aSelectTool);
+    d->aSelectTools->addAction(d->aAnnotationOnlySelectTool);
     d->aSelectTools->addAction(d->aLassoSelectTool);
     d->aSelectTools->setDefaultAction(d->aSelectTool);
     connect(d->aSelectTools->menu(), &QMenu::triggered, d->aSelectTools, &ToggleActionMenu::setDefaultAction);
@@ -1992,9 +1995,10 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
     }
 
     d->agTools->addAction(d->aSelectTool);
+    d->agTools->addAction(d->aAnnotationOnlySelectTool);
     d->agTools->addAction(d->aLassoSelectTool);
     d->agTools->addAction(d->aEraserTool);
-    const auto selectionToolToggled = [this](bool checked, bool lassoMode, QAction *action) {
+    const auto selectionToolToggled = [this](bool checked, bool lassoMode, bool annotationOnly, QAction *action) {
         if (!checked) {
             return;
         }
@@ -2002,7 +2006,7 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
         d->aBrowseTool->setChecked(false);
         d->annotator->setEraserMode(false);
         d->annotator->selectBuiltinTool(-1);
-        d->annotator->setAnnotationSelectionMode(true, lassoMode);
+        d->annotator->setAnnotationSelectionMode(true, lassoMode, annotationOnly);
         if (d->restoringTemporaryTool) {
             d->updateConfigActions();
             return;
@@ -2014,8 +2018,9 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
             d->aBrowseTool->setChecked(false);
         }
     };
-    connect(d->aSelectTool, &QAction::toggled, this, [this, selectionToolToggled](bool checked) { selectionToolToggled(checked, false, d->aSelectTool); });
-    connect(d->aLassoSelectTool, &QAction::toggled, this, [this, selectionToolToggled](bool checked) { selectionToolToggled(checked, true, d->aLassoSelectTool); });
+    connect(d->aSelectTool, &QAction::toggled, this, [this, selectionToolToggled](bool checked) { selectionToolToggled(checked, false, false, d->aSelectTool); });
+    connect(d->aAnnotationOnlySelectTool, &QAction::toggled, this, [this, selectionToolToggled](bool checked) { selectionToolToggled(checked, false, true, d->aAnnotationOnlySelectTool); });
+    connect(d->aLassoSelectTool, &QAction::toggled, this, [this, selectionToolToggled](bool checked) { selectionToolToggled(checked, true, false, d->aLassoSelectTool); });
     connect(d->aEraserTool, &QAction::toggled, this, [this](bool checked) {
         if (checked) {
             d->aBrowseTool->setChecked(false);
@@ -2175,8 +2180,16 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
         if (action == d->agLastAction) {
             const bool mouseRepeat = d->pendingMousePopupAction == action;
             d->pendingMousePopupAction = nullptr;
-            if ((action == d->aSelectTool || action == d->aLassoSelectTool) && !d->deselectingTools && !d->restoringTemporaryTool) {
+            if ((action == d->aSelectTool || action == d->aLassoSelectTool || action == d->aAnnotationOnlySelectTool) && !d->deselectingTools && !d->restoringTemporaryTool) {
                 action->setChecked(true);
+                if (!d->selectionToolWasActiveOnPress && !d->aSelectTools->menu()->isVisible()) {
+                    auto *selectionButton = d->drawingToolBar ? qobject_cast<QToolButton *>(d->drawingToolBar->widgetForAction(d->aSelectTools)) : nullptr;
+                    if (selectionButton && selectionButton->isVisible()) {
+                        selectionButton->showMenu();
+                    } else {
+                        d->aSelectTools->menu()->popup(QCursor::pos());
+                    }
+                }
             } else if (d->deselectingTools) {
                 d->agLastAction = nullptr;
                 d->agTools->checkedAction()->setChecked(false);
@@ -2209,6 +2222,7 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
     auto *drawingToolCategory = new KActionCategory(i18n("Drawing Toolbar"), ac);
     drawingToolCategory->addAction(QStringLiteral("drawing_browse"), d->aDrawingBrowse);
     drawingToolCategory->addAction(QStringLiteral("drawing_select"), d->aSelectTool);
+    drawingToolCategory->addAction(QStringLiteral("drawing_annotation_select"), d->aAnnotationOnlySelectTool);
     drawingToolCategory->addAction(QStringLiteral("drawing_lasso_select"), d->aLassoSelectTool);
     drawingToolCategory->addAction(QStringLiteral("annotation_freehand_line"), aFreehandLine);
     drawingToolCategory->addAction(QStringLiteral("annotation_highlight_tools"), aHighlighter);
@@ -2515,11 +2529,7 @@ void AnnotationActionHandler::setupAnnotationToolBarVisibilityAction()
             d->selectionToolWasActiveOnPress = false;
         });
         QMenu *selectionMenu = d->aSelectTools->menu();
-        connect(selectionMenu, &QMenu::aboutToShow, this, [selectionMenu] {
-            QTimer::singleShot(0, selectionMenu, [selectionMenu] {
-                selectionMenu->move(selectionMenu->pos() - QPoint(8, 0));
-            });
-        });
+        connect(selectionMenu, &QMenu::aboutToHide, this, [this] { d->selectionToolWasActiveOnPress = false; });
     }
     for (qsizetype index = 0; index < d->drawingTools.size(); ++index) {
         const QString role = index == 1 ? QStringLiteral("selection") : (index == 3 ? QStringLiteral("highlight") : (index == 4 ? QStringLiteral("erase") : (index >= 5 && index <= 9 ? QStringLiteral("shape") : (index == 11 ? QStringLiteral("text") : QStringLiteral("navigation")))));

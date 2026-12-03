@@ -45,6 +45,11 @@ static const int handleHitExpansion = 4;
 static const int rotateHandleOffset = 12;
 static const int rotateHandleSize = 20;
 
+static bool isGeometricShapeAnnotation(const Okular::Annotation *annotation)
+{
+    return annotation && (annotation->subType() == Okular::Annotation::ALine || annotation->subType() == Okular::Annotation::AGeom);
+}
+
 static QTransform pageRotationMatrixFor(Okular::Rotation rotation)
 {
     QTransform matrix;
@@ -565,7 +570,7 @@ void MouseAnnotation::routeMousePressEvent(PageViewItem *pageViewItem, const QPo
 
     AnnotationDescription ad(pageViewItem, eventPos);
     /* qDebug() << "routeMousePressEvent: eventPos = " << eventPos; */
-    if (ad.isValid()) {
+    if (ad.isValid() && (!m_annotationOnlySelection || !isGeometricShapeAnnotation(ad.annotation))) {
         if (ad.annotation->subType() == Okular::Annotation::AMovie || ad.annotation->subType() == Okular::Annotation::AScreen || ad.annotation->subType() == Okular::Annotation::AFileAttachment ||
             ad.annotation->subType() == Okular::Annotation::ARichMedia) {
             /* qDebug() << "routeMousePressEvent: trigger action for AMovie/AScreen/AFileAttachment"; */
@@ -742,7 +747,7 @@ void MouseAnnotation::updateHover(PageViewItem *pageViewItem, const QPoint event
     }
 
     const AnnotationDescription mouseOver(pageViewItem, eventPos);
-    if (mouseOver.isValid()) {
+    if (mouseOver.isValid() && (!m_annotationOnlySelection || !isGeometricShapeAnnotation(mouseOver.annotation))) {
         m_mouseOverAnnotation = mouseOver;
     } else {
         m_mouseOverAnnotation.invalidate();
@@ -824,6 +829,9 @@ void MouseAnnotation::selectAnnotationsInRect(PageViewItem *pageViewItem, const 
         region.addRect(normalizedSelection);
         const QRectF regionBounds = region.boundingRect();
         for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
+            if (m_annotationOnlySelection && isGeometricShapeAnnotation(annotation)) {
+                continue;
+            }
             if (annotationIntersectsSelectionRegion(annotation, pageViewItem, region, regionBounds)) {
                 AnnotationDescription selected;
                 selected.annotation = annotation;
@@ -859,6 +867,9 @@ void MouseAnnotation::selectAnnotationsInLasso(PageViewItem *pageViewItem, const
 
     QList<AnnotationDescription> selected;
     for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
+        if (m_annotationOnlySelection && isGeometricShapeAnnotation(annotation)) {
+            continue;
+        }
         if (annotationIntersectsSelectionRegion(annotation, pageViewItem, region, regionBounds)) {
             AnnotationDescription description;
             description.annotation = annotation;
@@ -868,6 +879,24 @@ void MouseAnnotation::selectAnnotationsInLasso(PageViewItem *pageViewItem, const
         }
     }
     selectAnnotations(selected);
+}
+
+void MouseAnnotation::setAnnotationOnlySelection(bool enabled)
+{
+    if (m_annotationOnlySelection == enabled) {
+        return;
+    }
+
+    m_annotationOnlySelection = enabled;
+    if (enabled) {
+        QList<AnnotationDescription> selectableAnnotations;
+        for (const AnnotationDescription &description : selectedAnnotations()) {
+            if (!isGeometricShapeAnnotation(description.annotation)) {
+                selectableAnnotations.append(description);
+            }
+        }
+        selectAnnotations(selectableAnnotations);
+    }
 }
 
 void MouseAnnotation::routeKeyPressEvent(const QKeyEvent *e)

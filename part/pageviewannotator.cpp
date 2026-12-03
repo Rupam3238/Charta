@@ -2085,9 +2085,9 @@ void PageViewAnnotator::setAnnotationSelectionMode(bool enabled)
     m_pageView->setAnnotationSelectionMode(enabled);
 }
 
-void PageViewAnnotator::setAnnotationSelectionMode(bool enabled, bool lassoMode)
+void PageViewAnnotator::setAnnotationSelectionMode(bool enabled, bool lassoMode, bool annotationOnly)
 {
-    m_pageView->setAnnotationSelectionMode(enabled, lassoMode);
+    m_pageView->setAnnotationSelectionMode(enabled, lassoMode, annotationOnly);
 }
 
 bool PageViewAnnotator::beginTemporarySelectionTool()

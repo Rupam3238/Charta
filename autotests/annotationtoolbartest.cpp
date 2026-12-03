@@ -12,7 +12,9 @@
 #include <QMenu>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QWidget>
 
 #include <KActionCollection>
@@ -63,6 +65,7 @@ private Q_SLOTS:
 
     void testAnnotationToolBar();
     void testAnnotationToolBar_data();
+    void testSelectionToolMenu();
     void testMomentaryToolSwitching();
     void testAnnotationToolBarActionsEnabledState();
     void testAnnotationToolBarActionsEnabledState_data();
@@ -318,6 +321,54 @@ void AnnotationToolBarTest::testAnnotationToolBar_data()
     QTest::addColumn<int>("tabIndex");
     QTest::addRow("first tab") << 0;
     QTest::addRow("second tab") << 1;
+}
+
+void AnnotationToolBarTest::testSelectionToolMenu()
+{
+    const QStringList paths = {QStringLiteral(KDESRCDIR "data/file1.pdf")};
+    const QString serializedOptions = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+    QCOMPARE(Okular::main(paths, serializedOptions), Okular::Success);
+
+    Shell *shell = findShell();
+    QVERIFY(shell);
+    if (qgetenv("KDECI_CANNOT_CREATE_WINDOWS") == "1") {
+        QSKIP("KDE CI can't create a window on this platform, skipping some gui tests");
+    }
+    QVERIFY(QTest::qWaitForWindowExposed(shell));
+
+    auto *part = dynamic_cast<Okular::Part *>(shell->m_tabs.constFirst().part);
+    QVERIFY(part);
+    PageView *view = pageView(part);
+    QToolBar *drawingToolBar = view->findChild<QToolBar *>(QStringLiteral("drawingToolBar"));
+    QVERIFY(drawingToolBar);
+
+    KActionCollection *actions = part->actionCollection();
+    QAction *select = actions->action(QStringLiteral("drawing_select"));
+    QAction *annotationOnlySelect = actions->action(QStringLiteral("drawing_annotation_select"));
+    QVERIFY(select);
+    QVERIFY(annotationOnlySelect);
+
+    QMenu *selectionMenu = nullptr;
+    for (QToolButton *button : drawingToolBar->findChildren<QToolButton *>()) {
+        if (button->menu() && button->menu()->actions().contains(select)) {
+            selectionMenu = button->menu();
+            break;
+        }
+    }
+    QVERIFY(selectionMenu);
+    QVERIFY(selectionMenu->actions().contains(annotationOnlySelect));
+
+    bool menuShown = false;
+    connect(selectionMenu, &QMenu::aboutToShow, selectionMenu, [&] {
+        menuShown = true;
+        QTimer::singleShot(0, selectionMenu, &QMenu::close);
+    });
+    select->trigger();
+    select->trigger();
+    QVERIFY(menuShown);
+
+    annotationOnlySelect->trigger();
+    QVERIFY(annotationOnlySelect->isChecked());
 }
 
 void AnnotationToolBarTest::testMomentaryToolSwitching()

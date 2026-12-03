@@ -93,6 +93,7 @@ public:
     void routeMouseMoveEvent(PageViewItem *pageViewItem, const QPoint eventPos, bool leftButtonPressed, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
     void selectAnnotationsInRect(PageViewItem *pageViewItem, const QRect &selectionRect);
     void selectAnnotationsInLasso(PageViewItem *pageViewItem, const QPolygonF &selectionPath);
+    void setAnnotationOnlySelection(bool enabled);
 
     /* Process a key event. */
     void routeKeyPressEvent(const QKeyEvent *e);
@@ -219,6 +220,7 @@ private:
     bool m_selectionMoveUndoMacroOpen = false;
     bool m_selectionMoveChanged = false;
     bool m_selectionResizeUndoMacroOpen = false;
+    bool m_annotationOnlySelection = false;
     QTimer m_moveTimer;
     QPoint m_pendingMovePos;
     Qt::KeyboardModifiers m_pendingMoveModifiers = Qt::NoModifier;

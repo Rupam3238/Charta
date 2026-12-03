@@ -142,7 +142,7 @@ public:
 
     void updateCursor();
     void setAnnotationSelectionMode(bool enabled);
-    void setAnnotationSelectionMode(bool enabled, bool lassoMode);
+    void setAnnotationSelectionMode(bool enabled, bool lassoMode, bool annotationOnly = false);
     bool allowsAnnotationViewportMovement() const;
 
     void highlightSignatureFormWidget(const Okular::FormFieldSignature *form);
