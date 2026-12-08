@@ -178,6 +178,7 @@ public:
     void endAnnotationViewportMovementBlock();
     void beginAnnotationChangeBatch();
     void endAnnotationChangeBatch();
+    void synchronizeAnnotationLayers();
     void beginAnnotationPixmapRefreshBatch();
     void endAnnotationPixmapRefreshBatch();
     void refreshAnnotationPixmaps(int page);
@@ -315,6 +316,8 @@ public:
     QString m_generatorName;
     Generator *m_walletGenerator;
     QList<Page *> m_pagesVector;
+    QList<AnnotationLayer> m_annotationLayers;
+    QString m_currentAnnotationLayer;
     QList<VisiblePageRect *> m_pageRects;
 
     // cache of the mimetype we support

@@ -93,6 +93,297 @@ Q_DECLARE_METATYPE(Poppler::FontInfo)
 static const int defaultPageWidth = 595;
 static const int defaultPageHeight = 842;
 
+#if HAVE_QPDF
+static QString qpdfObjectKey(QPDFObjectHandle object)
+{
+    const QPDFObjGen objectGeneration = object.getObjGen();
+    return QStringLiteral("%1:%2").arg(objectGeneration.getObj()).arg(objectGeneration.getGen());
+}
+
+static QString pageAnnotationKey(int pageNumber, const QString &uniqueName)
+{
+    return QStringLiteral("%1:%2").arg(pageNumber).arg(uniqueName);
+}
+
+static bool isChartaAnnotationLayer(QPDFObjectHandle object)
+{
+    QPDFObjectHandle creator = object.getKeyIfDict("/Usage").getKeyIfDict("/CreatorInfo").getKey("/Creator");
+    return creator.isString() && QString::fromStdString(creator.getStringValue()) == QLatin1String("Charta");
+}
+
+static bool readAnnotationLayerData(const QString &fileName,
+                                    const QString &password,
+                                    QList<Okular::AnnotationLayer> *layers,
+                                    QHash<QString, QString> *annotationLayers,
+                                    QString *errorText)
+{
+    if (fileName.isEmpty()) {
+        return true;
+    }
+
+    try {
+        QPDF pdf;
+        const QByteArray encodedPassword = password.toUtf8();
+        pdf.processFile(QFile::encodeName(fileName).constData(), encodedPassword.constData());
+
+        QPDFObjectHandle properties = pdf.getRoot().getKeyIfDict("/OCProperties");
+        QPDFObjectHandle groups = properties.getKeyIfDict("/OCGs");
+        if (!groups.isArray()) {
+            return true;
+        }
+
+        QHash<QString, QString> namesByGroup;
+        QPDFObjectHandle configuration = properties.getKeyIfDict("/D");
+        QSet<QString> disabledGroups;
+        QSet<QString> enabledGroups;
+        QPDFObjectHandle baseState = configuration.getKey("/BaseState");
+        const bool baseVisible = !baseState.isName() || baseState.getName() != "/OFF";
+        QPDFObjectHandle offGroups = configuration.getKeyIfDict("/OFF");
+        if (offGroups.isArray()) {
+            for (QPDFObjectHandle group : offGroups.getArrayAsVector()) {
+                disabledGroups.insert(qpdfObjectKey(group));
+            }
+        }
+        QPDFObjectHandle onGroups = configuration.getKeyIfDict("/ON");
+        if (onGroups.isArray()) {
+            for (QPDFObjectHandle group : onGroups.getArrayAsVector()) {
+                enabledGroups.insert(qpdfObjectKey(group));
+            }
+        }
+
+        for (QPDFObjectHandle group : groups.getArrayAsVector()) {
+            if (!isChartaAnnotationLayer(group)) {
+                continue;
+            }
+            QPDFObjectHandle name = group.getKey("/Name");
+            if (!name.isString()) {
+                continue;
+            }
+            const QString layerName = QString::fromStdString(name.getStringValue());
+            const QString key = qpdfObjectKey(group);
+            namesByGroup.insert(key, layerName);
+            const bool visible = disabledGroups.contains(key) ? false : enabledGroups.contains(key) || baseVisible;
+            layers->append({layerName, visible});
+        }
+
+        const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(pdf).getAllPages();
+        for (size_t pageNumber = 0; pageNumber < pages.size(); ++pageNumber) {
+            QPDFObjectHandle pageObject = pages[pageNumber].getObjectHandle();
+            QPDFObjectHandle annots = pageObject.getKeyIfDict("/Annots");
+            if (!annots.isArray()) {
+                continue;
+            }
+            for (QPDFObjectHandle annotation : annots.getArrayAsVector()) {
+                QPDFObjectHandle layer = annotation.getKeyIfDict("/OC");
+                const auto layerIt = namesByGroup.constFind(qpdfObjectKey(layer));
+                QPDFObjectHandle uniqueName = annotation.getKeyIfDict("/NM");
+                if (layerIt != namesByGroup.cend() && uniqueName.isString()) {
+                    annotationLayers->insert(pageAnnotationKey(static_cast<int>(pageNumber), QString::fromStdString(uniqueName.getStringValue())), layerIt.value());
+                }
+            }
+        }
+    } catch (const std::exception &exception) {
+        if (errorText) {
+            *errorText = QString::fromUtf8(exception.what());
+        }
+        return false;
+    }
+
+    return true;
+}
+
+static bool writeAnnotationLayerData(const QString &fileName,
+                                     const QList<Okular::AnnotationLayer> &layers,
+                                     const Okular::Document *document,
+                                     const QString &password,
+                                     QString *errorText)
+{
+    const QString temporaryFileName = fileName + QStringLiteral(".layers.tmp");
+    try {
+        QPDF pdf;
+        const QByteArray encodedPassword = password.toUtf8();
+        pdf.processFile(QFile::encodeName(fileName).constData(), encodedPassword.constData());
+
+        QPDFObjectHandle root = pdf.getRoot();
+        QPDFObjectHandle properties = root.getKeyIfDict("/OCProperties");
+        if (!properties.isDictionary()) {
+            properties = QPDFObjectHandle::newDictionary();
+            root.replaceKey("/OCProperties", properties);
+        }
+        QPDFObjectHandle groups = properties.getKeyIfDict("/OCGs");
+        if (!groups.isArray()) {
+            groups = QPDFObjectHandle::newArray();
+            properties.replaceKey("/OCGs", groups);
+        }
+        QPDFObjectHandle configuration = properties.getKeyIfDict("/D");
+        if (!configuration.isDictionary()) {
+            configuration = QPDFObjectHandle::newDictionary();
+            properties.replaceKey("/D", configuration);
+        }
+
+        QHash<QString, QPDFObjectHandle> groupByName;
+        QSet<QString> managedGroupKeys;
+        for (QPDFObjectHandle group : groups.getArrayAsVector()) {
+            if (!isChartaAnnotationLayer(group)) {
+                continue;
+            }
+            QPDFObjectHandle name = group.getKey("/Name");
+            if (!name.isString()) {
+                continue;
+            }
+            groupByName.insert(QString::fromStdString(name.getStringValue()), group);
+            managedGroupKeys.insert(qpdfObjectKey(group));
+        }
+
+        QHash<QString, QPDFObjectHandle> groupByLayerName;
+        for (const Okular::AnnotationLayer &layer : layers) {
+            if (layer.name.isEmpty()) {
+                continue;
+            }
+            QPDFObjectHandle group = groupByName.value(layer.name, QPDFObjectHandle::newNull());
+            if (group.isNull()) {
+                QPDFObjectHandle usage = QPDFObjectHandle::newDictionary();
+                QPDFObjectHandle creatorInfo = QPDFObjectHandle::newDictionary();
+                creatorInfo.replaceKey("/Creator", QPDFObjectHandle::newString("Charta"));
+                creatorInfo.replaceKey("/Subtype", QPDFObjectHandle::newName("/Artwork"));
+                usage.replaceKey("/CreatorInfo", creatorInfo);
+
+                group = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary());
+                group.replaceKey("/Type", QPDFObjectHandle::newName("/OCG"));
+                group.replaceKey("/Name", QPDFObjectHandle::newString(layer.name.toStdString()));
+                group.replaceKey("/Usage", usage);
+                groups.appendItem(group);
+            } else {
+                group.replaceKey("/Name", QPDFObjectHandle::newString(layer.name.toStdString()));
+            }
+            groupByLayerName.insert(layer.name, group);
+            managedGroupKeys.insert(qpdfObjectKey(group));
+        }
+
+        std::vector<QPDFObjectHandle> currentGroups;
+        for (QPDFObjectHandle group : groups.getArrayAsVector()) {
+            if (!managedGroupKeys.contains(qpdfObjectKey(group))) {
+                currentGroups.push_back(group);
+            }
+        }
+        for (const Okular::AnnotationLayer &layer : layers) {
+            QPDFObjectHandle group = groupByLayerName.value(layer.name, QPDFObjectHandle::newNull());
+            if (!group.isNull()) {
+                currentGroups.push_back(group);
+            }
+        }
+        properties.replaceKey("/OCGs", QPDFObjectHandle::newArray(currentGroups));
+
+        const auto updateConfigurationArray = [&configuration, &managedGroupKeys, &groupByLayerName, &layers](const char *key, bool visibleArray) {
+            std::vector<QPDFObjectHandle> values;
+            QPDFObjectHandle current = configuration.getKeyIfDict(key);
+            if (current.isArray()) {
+                for (QPDFObjectHandle item : current.getArrayAsVector()) {
+                    if (!managedGroupKeys.contains(qpdfObjectKey(item))) {
+                        values.push_back(item);
+                    }
+                }
+            }
+            for (const Okular::AnnotationLayer &layer : layers) {
+                QPDFObjectHandle group = groupByLayerName.value(layer.name, QPDFObjectHandle::newNull());
+                if (!group.isNull() && (visibleArray == layer.visible)) {
+                    values.push_back(group);
+                }
+            }
+            configuration.replaceKey(key, QPDFObjectHandle::newArray(values));
+        };
+        updateConfigurationArray("/ON", true);
+        updateConfigurationArray("/OFF", false);
+
+        QPDFObjectHandle order = configuration.getKeyIfDict("/Order");
+        std::vector<QPDFObjectHandle> orderItems;
+        QSet<QString> orderedKeys;
+        if (order.isArray()) {
+            for (QPDFObjectHandle item : order.getArrayAsVector()) {
+                if (!managedGroupKeys.contains(qpdfObjectKey(item))) {
+                    orderedKeys.insert(qpdfObjectKey(item));
+                    orderItems.push_back(item);
+                }
+            }
+        }
+        for (const Okular::AnnotationLayer &layer : layers) {
+            QPDFObjectHandle group = groupByLayerName.value(layer.name, QPDFObjectHandle::newNull());
+            if (!group.isNull() && !orderedKeys.contains(qpdfObjectKey(group))) {
+                orderItems.push_back(group);
+            }
+        }
+        if (!orderItems.empty()) {
+            configuration.replaceKey("/Order", QPDFObjectHandle::newArray(orderItems));
+        }
+
+        QHash<QString, QPDFObjectHandle> groupByUniqueName;
+        QHash<QString, int> flagsByUniqueName;
+        for (uint pageNumber = 0; pageNumber < document->pages(); ++pageNumber) {
+            const Okular::Page *page = document->page(static_cast<int>(pageNumber));
+            if (!page) {
+                continue;
+            }
+            for (const Okular::Annotation *annotation : page->annotations()) {
+                QPDFObjectHandle group = groupByLayerName.value(annotation->layerName(), QPDFObjectHandle::newNull());
+                if (!annotation->uniqueName().isEmpty() && !group.isNull()) {
+                    groupByUniqueName.insert(pageAnnotationKey(static_cast<int>(pageNumber), annotation->uniqueName()), group);
+                }
+                if (!annotation->uniqueName().isEmpty()) {
+                    flagsByUniqueName.insert(pageAnnotationKey(static_cast<int>(pageNumber), annotation->uniqueName()), annotation->flags());
+                }
+            }
+        }
+
+        const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(pdf).getAllPages();
+        for (size_t pageNumber = 0; pageNumber < pages.size(); ++pageNumber) {
+            QPDFObjectHandle pageObject = pages[pageNumber].getObjectHandle();
+            QPDFObjectHandle annots = pageObject.getKeyIfDict("/Annots");
+            if (!annots.isArray()) {
+                continue;
+            }
+            for (QPDFObjectHandle annotation : annots.getArrayAsVector()) {
+                QPDFObjectHandle uniqueName = annotation.getKeyIfDict("/NM");
+                if (!uniqueName.isString()) {
+                    continue;
+                }
+                const QString key = pageAnnotationKey(static_cast<int>(pageNumber), QString::fromStdString(uniqueName.getStringValue()));
+                QPDFObjectHandle group = groupByUniqueName.value(key, QPDFObjectHandle::newNull());
+                if (!group.isNull()) {
+                    annotation.replaceKey("/OC", group);
+                }
+                const auto flags = flagsByUniqueName.constFind(key);
+                if (flags != flagsByUniqueName.cend()) {
+                    QPDFObjectHandle currentFlags = annotation.getKey("/F");
+                    const int value = currentFlags.isInteger() ? currentFlags.getIntValueAsInt() : 0;
+                    const int hiddenFlag = static_cast<int>(Okular::Annotation::Hidden);
+                    annotation.replaceKey("/F", QPDFObjectHandle::newInteger((value & ~hiddenFlag) | (flags.value() & hiddenFlag)));
+                }
+            }
+        }
+
+        QPDFWriter writer(pdf, QFile::encodeName(temporaryFileName).constData());
+        writer.setStreamDataMode(qpdf_s_preserve);
+        writer.setObjectStreamMode(qpdf_o_preserve);
+        writer.write();
+    } catch (const std::exception &exception) {
+        QFile::remove(temporaryFileName);
+        if (errorText) {
+            *errorText = QString::fromUtf8(exception.what());
+        }
+        return false;
+    }
+
+    if (!QFile::remove(fileName) || !QFile::rename(temporaryFileName, fileName)) {
+        QFile::remove(temporaryFileName);
+        if (errorText) {
+            *errorText = i18n("Could not finalize the PDF with its annotation layers.");
+        }
+        return false;
+    }
+    return true;
+}
+#endif
+
 class PDFOptionsPage : public Okular::PrintOptionsWidget
 {
     Q_OBJECT
@@ -784,6 +1075,16 @@ Okular::Document::OpenResult PDFGenerator::init(QList<Okular::Page *> &pagesVect
         documentHasPassword = false;
     }
 
+    documentPassword = password;
+    annotationLayerList.clear();
+    annotationLayerByUniqueName.clear();
+#if HAVE_QPDF
+    QString layerReadError;
+    if (!readAnnotationLayerData(documentFilePath, documentPassword, &annotationLayerList, &annotationLayerByUniqueName, &layerReadError)) {
+        qWarning() << "Could not read Charta annotation layers from PDF:" << layerReadError;
+    }
+#endif
+
     xrefReconstructed = false;
     if (pdfdoc->xrefWasReconstructed()) {
         xrefReconstructionHandler();
@@ -1221,6 +1522,11 @@ bool PDFGenerator::defaultPageContinuous() const
 QAbstractItemModel *PDFGenerator::layersModel() const
 {
     return pdfdoc->hasOptionalContent() ? pdfdoc->optionalContentModel() : nullptr;
+}
+
+QList<Okular::AnnotationLayer> PDFGenerator::annotationLayers() const
+{
+    return annotationLayerList;
 }
 
 Okular::BackendOpaqueAction::OpaqueActionResult PDFGenerator::opaqueAction(const Okular::BackendOpaqueAction *action)
@@ -1952,6 +2258,10 @@ void PDFGenerator::addAnnotations(Poppler::Page *popplerPage, Okular::Page *page
         bool doDelete = true;
         Okular::Annotation *newann = createAnnotationFromPopplerAnnotation(a.get(), *popplerPage, &doDelete);
         if (newann) {
+            const auto layerIt = annotationLayerByUniqueName.constFind(pageAnnotationKey(page->number(), newann->uniqueName()));
+            if (layerIt != annotationLayerByUniqueName.cend()) {
+                newann->setLayerName(layerIt.value());
+            }
             page->addAnnotation(newann);
             applyPopplerUserRotationToOkularAnnotation(newann, a.get(), page, popplerPage);
 
@@ -2169,6 +2479,17 @@ bool PDFGenerator::save(const QString &fileName, SaveOptions options, QString *e
         }
         return false;
     }
+
+    locker.unlock();
+#if HAVE_QPDF
+    QString layerWriteError;
+    if (!writeAnnotationLayerData(fileName, document()->annotationLayers(), document(), documentPassword, &layerWriteError)) {
+        if (errorText) {
+            *errorText = i18n("Could not save annotation layers to the PDF: %1", layerWriteError);
+        }
+        return false;
+    }
+#endif
 
     const std::unique_ptr<Poppler::Document> savedDocument(Poppler::Document::load(fileName));
     if (!savedDocument) {
@@ -2433,6 +2754,15 @@ bool PDFGenerator::applyPageLayout(const QString &fileName, const QList<PageLayo
         }
         return false;
     }
+#if HAVE_QPDF
+    QString layerWriteError;
+    if (!writeAnnotationLayerData(fileName, document()->annotationLayers(), document(), documentPassword, &layerWriteError)) {
+        if (errorText) {
+            *errorText = i18n("Could not save annotation layers to the PDF: %1", layerWriteError);
+        }
+        return false;
+    }
+#endif
     return true;
 }
 #else

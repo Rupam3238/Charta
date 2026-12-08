@@ -846,6 +846,8 @@ void Annotation::copyBaseMembersTo(Annotation *clone) const
     cloneD->m_author = d->m_author;
     cloneD->m_contents = d->m_contents;
     cloneD->m_uniqueName = d->m_uniqueName;
+    cloneD->m_layerName = d->m_layerName;
+    cloneD->m_layerHidden = d->m_layerHidden;
     cloneD->m_modifyDate = d->m_modifyDate;
     cloneD->m_creationDate = d->m_creationDate;
     // A duplicate is an Okular-owned annotation: drop the "external/embedded in the
@@ -904,6 +906,30 @@ QString Annotation::uniqueName() const
 {
     Q_D(const Annotation);
     return d->m_uniqueName;
+}
+
+void Annotation::setLayerName(const QString &name)
+{
+    Q_D(Annotation);
+    d->m_layerName = name;
+}
+
+QString Annotation::layerName() const
+{
+    Q_D(const Annotation);
+    return d->m_layerName;
+}
+
+void Annotation::setLayerHidden(bool hidden)
+{
+    Q_D(Annotation);
+    d->m_layerHidden = hidden;
+}
+
+bool Annotation::isLayerHidden() const
+{
+    Q_D(const Annotation);
+    return d->m_layerHidden;
 }
 
 void Annotation::setModificationDate(const QDateTime &date)
@@ -1254,6 +1280,12 @@ void Annotation::store(QDomNode &annNode, QDomDocument &document) const
     if (!d->m_uniqueName.isEmpty()) {
         e.setAttribute(QStringLiteral("uniqueName"), d->m_uniqueName);
     }
+    if (!d->m_layerName.isEmpty()) {
+        e.setAttribute(QStringLiteral("layerName"), d->m_layerName);
+    }
+    if (d->m_layerHidden) {
+        e.setAttribute(QStringLiteral("layerHidden"), QStringLiteral("true"));
+    }
     if (d->m_modifyDate.isValid()) {
         e.setAttribute(QStringLiteral("modifyDate"), d->m_modifyDate.toString(Qt::ISODate));
     }
@@ -1581,6 +1613,10 @@ void AnnotationPrivate::setAnnotationProperties(const QDomNode &node)
     if (e.hasAttribute(QStringLiteral("uniqueName"))) {
         m_uniqueName = e.attribute(QStringLiteral("uniqueName"));
     }
+    if (e.hasAttribute(QStringLiteral("layerName"))) {
+        m_layerName = e.attribute(QStringLiteral("layerName"));
+    }
+    m_layerHidden = e.attribute(QStringLiteral("layerHidden")) == QLatin1String("true");
     if (e.hasAttribute(QStringLiteral("modifyDate"))) {
         m_modifyDate = QDateTime::fromString(e.attribute(QStringLiteral("modifyDate")), Qt::ISODate);
     }

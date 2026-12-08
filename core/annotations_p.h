@@ -91,6 +91,8 @@ public:
     QString m_author;
     QString m_contents;
     QString m_uniqueName;
+    QString m_layerName;
+    bool m_layerHidden = false;
     QDateTime m_modifyDate;
     QDateTime m_creationDate;
 

@@ -72,6 +72,7 @@ public:
         return Pixels;
     }
     QAbstractItemModel *layersModel() const override;
+    QList<Okular::AnnotationLayer> annotationLayers() const override;
     Okular::BackendOpaqueAction::OpaqueActionResult opaqueAction(const Okular::BackendOpaqueAction *action) override;
 
     // [INHERITED] document information
@@ -164,6 +165,9 @@ private:
     // the hash below only contains annotations that were present on the file at open time
     // this is enough for what we use it for
     QHash<Okular::Annotation *, Poppler::Annotation *> annotationsOnOpenHash;
+    QList<Okular::AnnotationLayer> annotationLayerList;
+    QHash<QString, QString> annotationLayerByUniqueName;
+    QString documentPassword;
 
     QBitArray rectsGenerated;
 

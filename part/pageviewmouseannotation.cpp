@@ -570,7 +570,7 @@ void MouseAnnotation::routeMousePressEvent(PageViewItem *pageViewItem, const QPo
 
     AnnotationDescription ad(pageViewItem, eventPos);
     /* qDebug() << "routeMousePressEvent: eventPos = " << eventPos; */
-    if (ad.isValid() && (!m_annotationOnlySelection || !isGeometricShapeAnnotation(ad.annotation))) {
+    if (ad.isValid() && isSelectable(ad.annotation) && (!m_annotationOnlySelection || !isGeometricShapeAnnotation(ad.annotation))) {
         if (ad.annotation->subType() == Okular::Annotation::AMovie || ad.annotation->subType() == Okular::Annotation::AScreen || ad.annotation->subType() == Okular::Annotation::AFileAttachment ||
             ad.annotation->subType() == Okular::Annotation::ARichMedia) {
             /* qDebug() << "routeMousePressEvent: trigger action for AMovie/AScreen/AFileAttachment"; */
@@ -634,7 +634,7 @@ bool MouseAnnotation::containsPoint(const PageViewItem *pageViewItem, const QPoi
 
 void MouseAnnotation::selectAnnotation(PageViewItem *pageViewItem, Okular::Annotation *annotation)
 {
-    if (!pageViewItem || !annotation) {
+    if (!pageViewItem || !annotation || !isSelectable(annotation)) {
         return;
     }
 
@@ -650,7 +650,12 @@ void MouseAnnotation::selectAnnotation(PageViewItem *pageViewItem, Okular::Annot
 
 void MouseAnnotation::selectAnnotations(const QList<AnnotationDescription> &annotations)
 {
-    m_areaSelectedAnnotations = annotations;
+    m_areaSelectedAnnotations.clear();
+    for (const AnnotationDescription &annotation : annotations) {
+        if (isSelectable(annotation.annotation)) {
+            m_areaSelectedAnnotations.append(annotation);
+        }
+    }
     if (m_areaSelectedAnnotations.isEmpty()) {
         setState(StateInactive, {});
     } else {
@@ -747,7 +752,7 @@ void MouseAnnotation::updateHover(PageViewItem *pageViewItem, const QPoint event
     }
 
     const AnnotationDescription mouseOver(pageViewItem, eventPos);
-    if (mouseOver.isValid() && (!m_annotationOnlySelection || !isGeometricShapeAnnotation(mouseOver.annotation))) {
+    if (mouseOver.isValid() && isSelectable(mouseOver.annotation) && (!m_annotationOnlySelection || !isGeometricShapeAnnotation(mouseOver.annotation))) {
         m_mouseOverAnnotation = mouseOver;
     } else {
         m_mouseOverAnnotation.invalidate();
@@ -829,7 +834,7 @@ void MouseAnnotation::selectAnnotationsInRect(PageViewItem *pageViewItem, const 
         region.addRect(normalizedSelection);
         const QRectF regionBounds = region.boundingRect();
         for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
-            if (m_annotationOnlySelection && isGeometricShapeAnnotation(annotation)) {
+            if (!isSelectable(annotation) || (m_annotationOnlySelection && isGeometricShapeAnnotation(annotation))) {
                 continue;
             }
             if (annotationIntersectsSelectionRegion(annotation, pageViewItem, region, regionBounds)) {
@@ -867,7 +872,7 @@ void MouseAnnotation::selectAnnotationsInLasso(PageViewItem *pageViewItem, const
 
     QList<AnnotationDescription> selected;
     for (Okular::Annotation *annotation : pageViewItem->page()->annotations()) {
-        if (m_annotationOnlySelection && isGeometricShapeAnnotation(annotation)) {
+        if (!isSelectable(annotation) || (m_annotationOnlySelection && isGeometricShapeAnnotation(annotation))) {
             continue;
         }
         if (annotationIntersectsSelectionRegion(annotation, pageViewItem, region, regionBounds)) {
@@ -897,6 +902,34 @@ void MouseAnnotation::setAnnotationOnlySelection(bool enabled)
         }
         selectAnnotations(selectableAnnotations);
     }
+}
+
+void MouseAnnotation::setSelectionLayerName(const QString &name)
+{
+    m_selectionLayerName = name;
+    QList<AnnotationDescription> filteredSelection;
+    for (const AnnotationDescription &description : selectedAnnotations()) {
+        if (isSelectable(description.annotation)) {
+            filteredSelection.append(description);
+        }
+    }
+    selectAnnotations(filteredSelection);
+
+    if (m_mouseOverAnnotation.isValid() && !isSelectable(m_mouseOverAnnotation.annotation)) {
+        m_mouseOverAnnotation.invalidate();
+        m_pageView->updateCursor();
+    }
+}
+
+bool MouseAnnotation::isSelectable(const Okular::Annotation *annotation) const
+{
+    if (!annotation || (!m_selectionLayerName.isEmpty() && annotation->layerName() != m_selectionLayerName)) {
+        return false;
+    }
+
+    const auto layers = m_document->annotationLayers();
+    const auto layer = std::find_if(layers.cbegin(), layers.cend(), [annotation](const Okular::AnnotationLayer &candidate) { return candidate.name == annotation->layerName(); });
+    return layer == layers.cend() || layer->visible;
 }
 
 void MouseAnnotation::routeKeyPressEvent(const QKeyEvent *e)
@@ -1217,16 +1250,20 @@ void MouseAnnotation::notifyAnnotationChanged(int pageNumber)
 {
     const AnnotationDescription emptyAd;
 
-    if (m_focusedAnnotation.isValid() && !m_focusedAnnotation.isContainedInPage(m_document, pageNumber)) {
+    if (m_focusedAnnotation.isValid()
+        && (!m_focusedAnnotation.isContainedInPage(m_document, pageNumber) || !isSelectable(m_focusedAnnotation.annotation))) {
         setState(StateInactive, emptyAd);
     }
 
-    if (m_mouseOverAnnotation.isValid() && !m_mouseOverAnnotation.isContainedInPage(m_document, pageNumber)) {
+    if (m_mouseOverAnnotation.isValid()
+        && (!m_mouseOverAnnotation.isContainedInPage(m_document, pageNumber) || !isSelectable(m_mouseOverAnnotation.annotation))) {
         m_mouseOverAnnotation = emptyAd;
         m_pageView->updateCursor();
     }
 
-    m_areaSelectedAnnotations.removeIf([this, pageNumber](const AnnotationDescription &selected) { return !selected.isContainedInPage(m_document, pageNumber); });
+    m_areaSelectedAnnotations.removeIf([this, pageNumber](const AnnotationDescription &selected) {
+        return !selected.isContainedInPage(m_document, pageNumber) || !isSelectable(selected.annotation);
+    });
 }
 
 void MouseAnnotation::updateAnnotationPointers()

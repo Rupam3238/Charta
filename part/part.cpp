@@ -113,6 +113,7 @@
 
 // local includes
 #include "aboutdata.h"
+#include "annotationlayerswidget.h"
 #include "annotationpopup.h"
 #include "bookmarklist.h"
 #include "core/action.h"
@@ -189,6 +190,9 @@ public:
         };
 
         buttonLayout->addWidget(createButton(QStringLiteral("view-list-details"), i18n("Pages"), QStringLiteral("optionsPagesButton"), true), 0, Qt::AlignHCenter);
+        auto *layersButton = createButton(QStringLiteral("view-list-tree"), i18n("Layers"), QStringLiteral("optionsLayersButton"), true);
+        layersButton->setIcon(QIcon::fromTheme(QStringLiteral("view-list-tree"), QIcon::fromTheme(QStringLiteral("view-list-details"), QIcon::fromTheme(QStringLiteral("bookmarks")))));
+        buttonLayout->addWidget(layersButton, 0, Qt::AlignHCenter);
         buttonLayout->addWidget(createButton(QStringLiteral("system-search"), i18n("Search"), QStringLiteral("optionsSearchButton"), true), 0, Qt::AlignHCenter);
         buttonLayout->addWidget(createButton(QStringLiteral("deep-history"), i18n("Annotation History"), QStringLiteral("optionsHistoryButton"), true), 0, Qt::AlignHCenter);
         buttonLayout->addWidget(createButton(QStringLiteral("bookmarks"), i18n("Bookmarks"), QStringLiteral("optionsBookmarksButton"), true), 0, Qt::AlignHCenter);
@@ -402,7 +406,14 @@ private:
 class OptionsPanelHost final : public QObject
 {
 public:
-    OptionsPanelHost(QWidget *host, OptionsBar *optionsBar, Okular::Document *document, QWidget *pagesWidget, SearchWidget *searchWidget, Reviews *reviewsWidget, QAction *preferencesAction)
+    OptionsPanelHost(QWidget *host,
+                     OptionsBar *optionsBar,
+                     Okular::Document *document,
+                     QWidget *pagesWidget,
+                     SearchWidget *searchWidget,
+                     Reviews *reviewsWidget,
+                     QWidget *layersWidget,
+                     QAction *preferencesAction)
         : QObject(host)
         , m_host(host)
         , m_optionsBar(optionsBar)
@@ -447,6 +458,7 @@ public:
         auto *outlineView = new TOC(m_stack, m_document);
         m_document->addObserver(outlineView);
         m_stack->addWidget(outlineView);
+        m_stack->addWidget(createPanelPage(i18n("Layers"), layersWidget));
 
         m_panel->hide();
         m_optionsBar->installEventFilter(this);
@@ -454,10 +466,12 @@ public:
         qApp->installEventFilter(this);
 
         QToolButton *pagesButton = m_optionsBar->findChild<QToolButton *>(QStringLiteral("optionsPagesButton"));
+        QToolButton *layersButton = m_optionsBar->findChild<QToolButton *>(QStringLiteral("optionsLayersButton"));
         QToolButton *searchButton = m_optionsBar->findChild<QToolButton *>(QStringLiteral("optionsSearchButton"));
         QToolButton *historyButton = m_optionsBar->findChild<QToolButton *>(QStringLiteral("optionsHistoryButton"));
         QToolButton *bookmarksButton = m_optionsBar->findChild<QToolButton *>(QStringLiteral("optionsBookmarksButton"));
         connect(pagesButton, &QToolButton::clicked, this, [this, pagesButton] { togglePanel(pagesButton, 0, 260); });
+        connect(layersButton, &QToolButton::clicked, this, [this, layersButton] { togglePanel(layersButton, 4, 340); });
         connect(searchButton, &QToolButton::clicked, this, [this, searchButton] {
             if (togglePanel(searchButton, 1, 360)) {
                 focusSearch();
@@ -486,6 +500,7 @@ public:
     ~OptionsPanelHost() override
     {
         qApp->removeEventFilter(this);
+        delete m_panel.data();
     }
 
 protected:
@@ -500,7 +515,7 @@ protected:
             }
         }
 
-        if (m_activeButton && m_panel->isVisible()) {
+        if (m_activeButton && m_panel && m_panel->isVisible()) {
             if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
                 auto *keyEvent = static_cast<QKeyEvent *>(event);
                 QWidget *activePopup = QApplication::activePopupWidget();
@@ -525,9 +540,9 @@ protected:
             }
         }
 
-        if (watched == m_host && event->type() == QEvent::Resize) {
+        if (watched == m_host && m_host && event->type() == QEvent::Resize) {
             positionPanel();
-        } else if (watched == m_optionsBar) {
+        } else if (watched == m_optionsBar && m_optionsBar && m_panel) {
             if (event->type() == QEvent::Hide) {
                 m_panel->hide();
             } else if (event->type() == QEvent::Show && m_activeButton) {
@@ -555,6 +570,9 @@ private:
 
     bool togglePanel(QToolButton *button, int index, int width)
     {
+        if (!m_panel) {
+            return false;
+        }
         if (m_activeButton == button) {
             closePanel();
             return false;
@@ -578,7 +596,9 @@ private:
             m_activeButton->setChecked(false);
             m_activeButton = nullptr;
         }
-        m_panel->hide();
+        if (m_panel) {
+            m_panel->hide();
+        }
     }
 
     void focusSearch()
@@ -590,7 +610,7 @@ private:
 
     void positionPanel()
     {
-        if (!m_optionsBar->isHidden()) {
+        if (m_host && m_optionsBar && m_panel && !m_optionsBar->isHidden()) {
             m_panel->setGeometry(m_optionsBar->geometry().right() + 1, 0, m_panel->width(), m_host->height());
         }
     }
@@ -612,14 +632,14 @@ private:
         }
     }
 
-    QWidget *m_host;
-    OptionsBar *m_optionsBar;
+    QPointer<QWidget> m_host;
+    QPointer<OptionsBar> m_optionsBar;
     Okular::Document *m_document;
     SearchWidget *m_searchWidget;
-    QFrame *m_panel;
+    QPointer<QFrame> m_panel;
     QStackedWidget *m_stack;
     QListWidget *m_searchResults;
-    QToolButton *m_activeButton = nullptr;
+    QPointer<QToolButton> m_activeButton;
     bool m_escapeReleasePending = false;
 };
 }
@@ -865,6 +885,9 @@ Part::Part(QObject *parent, const QVariantList &args)
         setModified(!clean);
         setWindowTitleFromDocument();
     });
+    connect(m_document, &Document::annotationLayersChanged, this, [this] {
+        setModified(true);
+    });
 
     if (parent && parent->metaObject()->indexOfSlot(QMetaObject::normalizedSignature("slotQuit()").constData()) != -1) {
         connect(m_document, SIGNAL(quit()), parent, SLOT(slotQuit())); // clazy:exclude=old-style-connect
@@ -999,6 +1022,7 @@ Part::Part(QObject *parent, const QVariantList &args)
     pageViewLayout->addWidget(optionsBar);
     m_pageView = new PageView(pageViewContainer, m_document);
     pageViewLayout->addWidget(m_pageView);
+    m_annotationLayersWidget = new AnnotationLayersWidget(m_document, m_pageView, pageViewContainer);
     rightContainer->setFocusProxy(m_pageView);
     QMetaObject::invokeMethod(m_pageView, "setFocus", Qt::QueuedConnection); // usability setting
     //    m_splitter->setFocusProxy(m_pageView);
@@ -1330,8 +1354,9 @@ void Part::setupViewerActions()
     QWidget *pageViewContainer = m_pageView->parentWidget();
     OptionsBar *optionsBar = dynamic_cast<OptionsBar *>(pageViewContainer->findChild<QWidget *>(QStringLiteral("optionsBar"), Qt::FindDirectChildrenOnly));
     if (optionsBar && !pageViewContainer->findChild<QObject *>(QStringLiteral("optionsPanelHost"), Qt::FindDirectChildrenOnly)) {
-        auto *optionsPanelHost = new OptionsPanelHost(pageViewContainer, optionsBar, m_document, m_thumbnailList, m_searchWidget, m_reviewsWidget, prefs);
+        auto *optionsPanelHost = new OptionsPanelHost(pageViewContainer, optionsBar, m_document, m_thumbnailList, m_searchWidget, m_reviewsWidget, m_annotationLayersWidget, prefs);
         optionsPanelHost->setObjectName(QStringLiteral("optionsPanelHost"));
+        m_optionsPanelHost = optionsPanelHost;
     }
     if (optionsBar) {
         m_builderButton = optionsBar->findChild<QToolButton *>(QStringLiteral("optionsBuilderButton"));
@@ -1497,6 +1522,8 @@ Part::~Part()
     // A document that was never saved only exists as a temporary file: it goes away with the part
     cleanupUntitledTempFile();
 
+    delete m_optionsPanelHost;
+    delete m_annotationLayersWidget.data();
     delete m_toc;
     delete m_pageView;
     delete m_thumbnailList;

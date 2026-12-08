@@ -180,7 +180,7 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
                 const int annFlags = ann->flags();
                 const Okular::NormalizedRect boundary = ann->transformedBoundingRectangle();
 
-                if (annFlags & Okular::Annotation::Hidden) {
+                if ((annFlags & Okular::Annotation::Hidden) || ann->isLayerHidden()) {
                     continue;
                 }
 

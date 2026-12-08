@@ -104,6 +104,57 @@
 
 using namespace Okular;
 
+namespace
+{
+class AnnotationLayerStateCommand final : public QUndoCommand
+{
+public:
+    AnnotationLayerStateCommand(DocumentPrivate *document,
+                               const QList<AnnotationLayer> &oldLayers,
+                               const QString &oldCurrentLayer,
+                               const QList<AnnotationLayer> &newLayers,
+                               const QString &newCurrentLayer,
+                               const QString &text)
+        : m_document(document)
+        , m_oldLayers(oldLayers)
+        , m_oldCurrentLayer(oldCurrentLayer)
+        , m_newLayers(newLayers)
+        , m_newCurrentLayer(newCurrentLayer)
+    {
+        setText(text);
+    }
+
+    void undo() override
+    {
+        apply(m_oldLayers, m_oldCurrentLayer);
+    }
+
+    void redo() override
+    {
+        apply(m_newLayers, m_newCurrentLayer);
+    }
+
+private:
+    void apply(const QList<AnnotationLayer> &layers, const QString &fallbackCurrentLayer)
+    {
+        m_document->m_annotationLayers = layers;
+        const bool currentLayerExists = std::any_of(layers.cbegin(), layers.cend(), [this](const AnnotationLayer &layer) {
+            return layer.name == m_document->m_currentAnnotationLayer;
+        });
+        if (!currentLayerExists) {
+            m_document->m_currentAnnotationLayer = fallbackCurrentLayer;
+        }
+        Q_EMIT m_document->m_parent->annotationLayersChanged();
+    }
+
+    DocumentPrivate *m_document;
+    QList<AnnotationLayer> m_oldLayers;
+    QString m_oldCurrentLayer;
+    QList<AnnotationLayer> m_newLayers;
+    QString m_newCurrentLayer;
+};
+}
+
 struct AllocatedPixmap {
     // owner of the page
     DocumentObserver *observer;
@@ -2952,6 +3003,29 @@ Document::OpenResult Document::openDocument(const QString &docFile, const QUrl &
         return openResult;
     }
 
+    d->m_annotationLayers = d->m_generator->annotationLayers();
+    for (const Page *page : std::as_const(d->m_pagesVector)) {
+        for (Annotation *annotation : page->annotations()) {
+            if (!annotation->layerName().isEmpty()
+                && std::none_of(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [annotation](const AnnotationLayer &layer) { return layer.name == annotation->layerName(); })) {
+                d->m_annotationLayers.append({annotation->layerName(), true});
+            }
+        }
+    }
+    if (d->m_annotationLayers.isEmpty()) {
+        d->m_annotationLayers.append({i18n("Layer 1"), true});
+    }
+    for (const Page *page : std::as_const(d->m_pagesVector)) {
+        for (Annotation *annotation : page->annotations()) {
+            if (annotation->layerName().isEmpty()) {
+                annotation->setLayerName(d->m_annotationLayers.constFirst().name);
+            }
+            const auto layer = std::find_if(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [annotation](const AnnotationLayer &candidate) { return candidate.name == annotation->layerName(); });
+            annotation->setLayerHidden(layer != d->m_annotationLayers.cend() && !layer->visible);
+        }
+    }
+    d->m_currentAnnotationLayer = d->m_annotationLayers.constFirst().name;
+
     // no need to check for the existence of a synctex file, no parser will be
     // created if none exists
     d->m_synctex_scanner = synctex_scanner_new_with_output_file(QFile::encodeName(docFile).constData(), nullptr, 1);
@@ -3160,6 +3234,8 @@ void Document::closeDocument()
     }
     d->m_generator = nullptr;
     d->m_generatorName = QString();
+    d->m_annotationLayers.clear();
+    d->m_currentAnnotationLayer.clear();
     d->m_url = QUrl();
     d->m_walletGenerator = nullptr;
     d->m_docFileName = QString();
@@ -3937,6 +4013,19 @@ void DocumentPrivate::endAnnotationChangeBatch()
     }
 }
 
+void DocumentPrivate::synchronizeAnnotationLayers()
+{
+    for (int pageNumber = 0; pageNumber < m_pagesVector.size(); ++pageNumber) {
+        for (Annotation *annotation : m_pagesVector.at(pageNumber)->annotations()) {
+            const auto layer = std::find_if(m_annotationLayers.cbegin(), m_annotationLayers.cend(), [annotation](const AnnotationLayer &candidate) { return candidate.name == annotation->layerName(); });
+            if (layer != m_annotationLayers.cend() && annotation->isLayerHidden() != !layer->visible) {
+                annotation->setLayerHidden(!layer->visible);
+                performModifyPageAnnotation(pageNumber, annotation, true);
+            }
+        }
+    }
+}
+
 void DocumentPrivate::notifyAnnotationChanges(int page)
 {
     if (m_annotationChangeBatchDepth > 0) {
@@ -3970,10 +4059,194 @@ void Document::addPageAnnotation(int page, Annotation *annotation)
         delete annotation;
         return;
     }
+    auto layer = std::find_if(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [annotation](const AnnotationLayer &candidate) { return candidate.name == annotation->layerName(); });
+    if (layer == d->m_annotationLayers.cend()) {
+        annotation->setLayerName(d->m_currentAnnotationLayer);
+        layer = std::find_if(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [annotation](const AnnotationLayer &candidate) { return candidate.name == annotation->layerName(); });
+    }
+    annotation->setLayerHidden(layer != d->m_annotationLayers.cend() && !layer->visible);
     QTransform t = p->d->rotationMatrix();
     annotation->d_ptr->baseTransform(t.inverted());
     QUndoCommand *uc = new AddAnnotationCommand(this->d, annotation, page, p->annotations().size());
     d->m_undoStack->push(uc);
+}
+
+QList<AnnotationLayer> Document::annotationLayers() const
+{
+    return d->m_annotationLayers;
+}
+
+QString Document::currentAnnotationLayer() const
+{
+    return d->m_currentAnnotationLayer;
+}
+
+void Document::setCurrentAnnotationLayer(const QString &name)
+{
+    if (std::any_of(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&name](const AnnotationLayer &layer) { return layer.name == name; })) {
+        d->m_currentAnnotationLayer = name;
+    }
+}
+
+bool Document::createAnnotationLayer(const QString &name)
+{
+    const QString normalizedName = name.trimmed();
+    if (normalizedName.isEmpty()
+        || std::any_of(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&normalizedName](const AnnotationLayer &layer) { return layer.name.compare(normalizedName, Qt::CaseInsensitive) == 0; })) {
+        return false;
+    }
+    const QList<AnnotationLayer> oldLayers = d->m_annotationLayers;
+    QList<AnnotationLayer> newLayers = oldLayers;
+    newLayers.append({normalizedName, true});
+    d->m_undoStack->push(new AnnotationLayerStateCommand(d, oldLayers, d->m_currentAnnotationLayer, newLayers, d->m_currentAnnotationLayer, i18n("Create layer")));
+    return true;
+}
+
+bool Document::renameAnnotationLayer(const QString &oldName, const QString &newName)
+{
+    const QString normalizedName = newName.trimmed();
+    auto it = std::find_if(d->m_annotationLayers.begin(), d->m_annotationLayers.end(), [&oldName](const AnnotationLayer &layer) { return layer.name == oldName; });
+    if (it == d->m_annotationLayers.end() || normalizedName.isEmpty()
+        || std::any_of(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&normalizedName, &oldName](const AnnotationLayer &layer) {
+               return layer.name != oldName && layer.name.compare(normalizedName, Qt::CaseInsensitive) == 0;
+           })) {
+        return false;
+    }
+    if (it->name == normalizedName) {
+        return true;
+    }
+
+    const QString previousName = it->name;
+    const QList<AnnotationLayer> oldLayers = d->m_annotationLayers;
+    QList<AnnotationLayer> newLayers = oldLayers;
+    const auto newIt = std::find_if(newLayers.begin(), newLayers.end(), [&previousName](const AnnotationLayer &layer) { return layer.name == previousName; });
+    newIt->name = normalizedName;
+    const QString newCurrentLayer = d->m_currentAnnotationLayer == previousName ? normalizedName : d->m_currentAnnotationLayer;
+
+    d->m_undoStack->beginMacro(i18n("Rename layer"));
+    d->m_undoStack->push(new AnnotationLayerStateCommand(d, oldLayers, d->m_currentAnnotationLayer, newLayers, newCurrentLayer, i18n("Rename layer")));
+    d->beginAnnotationPixmapRefreshBatch();
+    d->beginAnnotationChangeBatch();
+    for (int pageNumber = 0; pageNumber < d->m_pagesVector.size(); ++pageNumber) {
+        for (Annotation *annotation : d->m_pagesVector.at(pageNumber)->annotations()) {
+            if (annotation->layerName() == previousName) {
+                prepareToModifyAnnotationProperties(annotation);
+                annotation->setLayerName(normalizedName);
+                modifyPageAnnotationProperties(pageNumber, annotation);
+            }
+        }
+    }
+    d->endAnnotationChangeBatch();
+    d->endAnnotationPixmapRefreshBatch();
+    d->m_undoStack->endMacro();
+    return true;
+}
+
+bool Document::setAnnotationLayerVisible(const QString &name, bool visible)
+{
+    auto it = std::find_if(d->m_annotationLayers.begin(), d->m_annotationLayers.end(), [&name](const AnnotationLayer &layer) { return layer.name == name; });
+    if (it == d->m_annotationLayers.end()) {
+        return false;
+    }
+    if (it->visible != visible) {
+        const QList<AnnotationLayer> oldLayers = d->m_annotationLayers;
+        QList<AnnotationLayer> newLayers = oldLayers;
+        const auto newIt = std::find_if(newLayers.begin(), newLayers.end(), [&name](const AnnotationLayer &layer) { return layer.name == name; });
+        newIt->visible = visible;
+
+        d->m_undoStack->beginMacro(visible ? i18n("Show layer") : i18n("Hide layer"));
+        d->m_undoStack->push(new AnnotationLayerStateCommand(d, oldLayers, d->m_currentAnnotationLayer, newLayers, d->m_currentAnnotationLayer, visible ? i18n("Show layer") : i18n("Hide layer")));
+        d->beginAnnotationPixmapRefreshBatch();
+        d->beginAnnotationChangeBatch();
+        for (int pageNumber = 0; pageNumber < d->m_pagesVector.size(); ++pageNumber) {
+            for (Annotation *annotation : d->m_pagesVector.at(pageNumber)->annotations()) {
+                if (annotation->layerName() == name && annotation->isLayerHidden() != !visible) {
+                    prepareToModifyAnnotationProperties(annotation);
+                    annotation->setLayerHidden(!visible);
+                    modifyPageAnnotationProperties(pageNumber, annotation);
+                }
+            }
+        }
+        d->endAnnotationChangeBatch();
+        d->endAnnotationPixmapRefreshBatch();
+        d->m_undoStack->endMacro();
+    }
+    return true;
+}
+
+bool Document::setAnnotationLayer(Annotation *annotation, const QString &name)
+{
+    if (!annotation || !canModifyPageAnnotation(annotation)
+        || std::none_of(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&name](const AnnotationLayer &layer) { return layer.name == name; })) {
+        return false;
+    }
+    int pageNumber = -1;
+    for (int i = 0; i < d->m_pagesVector.size(); ++i) {
+        if (d->m_pagesVector.at(i)->annotations().contains(annotation)) {
+            pageNumber = i;
+            break;
+        }
+    }
+    if (pageNumber < 0 || pageNumber >= d->m_pagesVector.size() || annotation->layerName() == name) {
+        return false;
+    }
+    const auto layer = std::find_if(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&name](const AnnotationLayer &candidate) { return candidate.name == name; });
+    prepareToModifyAnnotationProperties(annotation);
+    annotation->setLayerName(name);
+    annotation->setLayerHidden(!layer->visible);
+    modifyPageAnnotationProperties(pageNumber, annotation);
+    Q_EMIT annotationLayersChanged();
+    return true;
+}
+
+bool Document::deleteAnnotationLayer(const QString &name, const QString &mergeIntoLayer)
+{
+    const auto layer = std::find_if(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&name](const AnnotationLayer &candidate) { return candidate.name == name; });
+    if (layer == d->m_annotationLayers.cend() || d->m_annotationLayers.size() <= 1 || name == mergeIntoLayer) {
+        return false;
+    }
+
+    if (!mergeIntoLayer.isEmpty()
+        && std::none_of(d->m_annotationLayers.cbegin(), d->m_annotationLayers.cend(), [&mergeIntoLayer](const AnnotationLayer &candidate) { return candidate.name == mergeIntoLayer; })) {
+        return false;
+    }
+
+    QHash<int, QList<Annotation *>> annotationsByPage;
+    for (int pageNumber = 0; pageNumber < d->m_pagesVector.size(); ++pageNumber) {
+        for (Annotation *annotation : d->m_pagesVector.at(pageNumber)->annotations()) {
+            if (annotation->layerName() != name) {
+                continue;
+            }
+            if (mergeIntoLayer.isEmpty() ? !canRemovePageAnnotation(annotation) : !canModifyPageAnnotation(annotation)) {
+                return false;
+            }
+            annotationsByPage[pageNumber].append(annotation);
+        }
+    }
+
+    const QList<AnnotationLayer> oldLayers = d->m_annotationLayers;
+    QList<AnnotationLayer> newLayers = oldLayers;
+    newLayers.removeIf([&name](const AnnotationLayer &candidate) { return candidate.name == name; });
+    const QString fallbackCurrentLayer = newLayers.constFirst().name;
+    const QString newCurrentLayer = d->m_currentAnnotationLayer == name ? fallbackCurrentLayer : d->m_currentAnnotationLayer;
+
+    const QString commandText = mergeIntoLayer.isEmpty() ? i18n("Delete layer and annotations") : i18n("Merge layer");
+    d->m_undoStack->beginMacro(commandText);
+    if (mergeIntoLayer.isEmpty()) {
+        removeAnnotationsFromPages(annotationsByPage);
+    } else {
+        for (const QList<Annotation *> &annotations : std::as_const(annotationsByPage)) {
+            for (Annotation *annotation : annotations) {
+                if (!setAnnotationLayer(annotation, mergeIntoLayer)) {
+                    d->m_undoStack->endMacro();
+                    return false;
+                }
+            }
+        }
+    }
+    d->m_undoStack->push(new AnnotationLayerStateCommand(d, oldLayers, d->m_currentAnnotationLayer, newLayers, newCurrentLayer, commandText));
+    d->m_undoStack->endMacro();
+    return true;
 }
 
 int Document::annotationIndex(int page, const Annotation *annotation) const
@@ -4825,6 +5098,7 @@ void Document::undo()
     d->beginAnnotationPixmapRefreshBatch();
     d->beginAnnotationChangeBatch();
     d->m_undoStack->undo();
+    d->synchronizeAnnotationLayers();
     d->endAnnotationChangeBatch();
     d->endAnnotationPixmapRefreshBatch();
 }
@@ -4834,6 +5108,7 @@ void Document::redo()
     d->beginAnnotationPixmapRefreshBatch();
     d->beginAnnotationChangeBatch();
     d->m_undoStack->redo();
+    d->synchronizeAnnotationLayers();
     d->endAnnotationChangeBatch();
     d->endAnnotationPixmapRefreshBatch();
 }

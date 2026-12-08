@@ -24,6 +24,7 @@
 #include "../settings_core.h"
 
 #include <cmath>
+#include <algorithm>
 #include <memory>
 #include <numbers>
 
@@ -291,6 +292,10 @@ class AnnotationPersistenceTest : public QObject
 
 private Q_SLOTS:
     void initTestCase();
+    void annotationLayerPropertyRoundTrips();
+    void annotationLayersSurvivePdfSaveReopen();
+    void annotationLayerChangesKeepUndoStateConsistent();
+    void deletingAnnotationLayersSupportsMergeDeleteAndUndo();
     void rotatesGeomAppearance();
     void preservesRotationMetadata();
 
@@ -318,6 +323,142 @@ void AnnotationPersistenceTest::initTestCase()
 #else
     QSKIP("Poppler does not expose the annotation rotation API");
 #endif
+}
+
+void AnnotationPersistenceTest::annotationLayerPropertyRoundTrips()
+{
+    std::unique_ptr<Okular::Annotation> annotation(makeAnnotation(QStringLiteral("geom"), QStringLiteral("layer-test")));
+    annotation->setLayerName(QStringLiteral("Construction"));
+    annotation->setLayerHidden(true);
+
+    const QDomNode properties = annotation->getAnnotationPropertiesDomNode();
+    std::unique_ptr<Okular::Annotation> restored(new Okular::GeomAnnotation(properties));
+
+    QCOMPARE(restored->layerName(), QStringLiteral("Construction"));
+    QVERIFY(restored->isLayerHidden());
+    std::unique_ptr<Okular::Annotation> cloned(restored->clone());
+    QVERIFY(cloned);
+    QCOMPARE(cloned->layerName(), QStringLiteral("Construction"));
+    QVERIFY(cloned->isLayerHidden());
+}
+
+void AnnotationPersistenceTest::annotationLayersSurvivePdfSaveReopen()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("source.pdf"));
+    const QString output = directory.filePath(QStringLiteral("layered.pdf"));
+    writePdf(source, 0);
+
+    std::unique_ptr<Okular::Document> document = openDocument(source);
+    QVERIFY(document);
+    QVERIFY(document->createAnnotationLayer(QStringLiteral("Construction")));
+    auto *annotation = makeAnnotation(QStringLiteral("geom"), QStringLiteral("layer-persistence-test"));
+    document->addPageAnnotation(0, annotation);
+    QVERIFY(document->setAnnotationLayer(annotation, QStringLiteral("Construction")));
+    QVERIFY(document->setAnnotationLayerVisible(QStringLiteral("Construction"), false));
+
+    const QString error = saveDocument(document.get(), output);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    document.reset();
+
+    std::unique_ptr<Okular::Document> reopened = openDocument(output);
+    QVERIFY(reopened);
+    const QList<Okular::AnnotationLayer> layers = reopened->annotationLayers();
+    const auto layer = std::find_if(layers.cbegin(), layers.cend(), [](const Okular::AnnotationLayer &candidate) {
+        return candidate.name == QLatin1String("Construction");
+    });
+    QVERIFY(layer != layers.cend());
+    QVERIFY(!layer->visible);
+    Okular::Annotation *restored = findAnnotation(reopened->page(0), QStringLiteral("layer-persistence-test"));
+    QVERIFY(restored);
+    QCOMPARE(restored->layerName(), QStringLiteral("Construction"));
+    QVERIFY(restored->isLayerHidden());
+}
+
+void AnnotationPersistenceTest::annotationLayerChangesKeepUndoStateConsistent()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("source.pdf"));
+    writePdf(source, 0);
+
+    std::unique_ptr<Okular::Document> document = openDocument(source);
+    QVERIFY(document);
+    const QString defaultLayer = document->annotationLayers().constFirst().name;
+    QVERIFY(document->createAnnotationLayer(QStringLiteral("Construction")));
+    document->undo();
+    auto layers = document->annotationLayers();
+    QVERIFY(std::none_of(layers.cbegin(), layers.cend(), [](const Okular::AnnotationLayer &layer) { return layer.name == QLatin1String("Construction"); }));
+    document->redo();
+
+    auto *annotation = makeAnnotation(QStringLiteral("geom"), QStringLiteral("layer-undo-test"));
+    document->addPageAnnotation(0, annotation);
+    QVERIFY(document->setAnnotationLayer(annotation, QStringLiteral("Construction")));
+
+    QVERIFY(document->renameAnnotationLayer(QStringLiteral("Construction"), QStringLiteral("Build")));
+    QCOMPARE(annotation->layerName(), QStringLiteral("Build"));
+    document->undo();
+    QCOMPARE(annotation->layerName(), QStringLiteral("Construction"));
+    document->redo();
+    QCOMPARE(annotation->layerName(), QStringLiteral("Build"));
+
+    QVERIFY(document->setAnnotationLayerVisible(QStringLiteral("Build"), false));
+    QVERIFY(annotation->isLayerHidden());
+    document->undo();
+    QVERIFY(!annotation->isLayerHidden());
+    document->redo();
+    QVERIFY(annotation->isLayerHidden());
+    document->undo();
+
+    document->undo();
+    QCOMPARE(annotation->layerName(), QStringLiteral("Construction"));
+    document->undo();
+    QCOMPARE(annotation->layerName(), defaultLayer);
+    QVERIFY(!annotation->isLayerHidden());
+
+    QVERIFY(document->setAnnotationLayerVisible(defaultLayer, false));
+    QVERIFY(annotation->isLayerHidden());
+    document->undo();
+    QVERIFY(!annotation->isLayerHidden());
+}
+
+void AnnotationPersistenceTest::deletingAnnotationLayersSupportsMergeDeleteAndUndo()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString source = directory.filePath(QStringLiteral("source.pdf"));
+    writePdf(source, 0);
+
+    std::unique_ptr<Okular::Document> document = openDocument(source);
+    QVERIFY(document);
+    const QString defaultLayer = document->annotationLayers().constFirst().name;
+
+    QVERIFY(document->createAnnotationLayer(QStringLiteral("Merge")));
+    auto *merged = makeAnnotation(QStringLiteral("geom"), QStringLiteral("layer-merge-test"));
+    document->addPageAnnotation(0, merged);
+    QVERIFY(document->setAnnotationLayer(merged, QStringLiteral("Merge")));
+    QVERIFY(document->deleteAnnotationLayer(QStringLiteral("Merge"), defaultLayer));
+    QCOMPARE(merged->layerName(), defaultLayer);
+    auto layers = document->annotationLayers();
+    QVERIFY(std::none_of(layers.cbegin(), layers.cend(), [](const Okular::AnnotationLayer &layer) { return layer.name == QLatin1String("Merge"); }));
+    document->undo();
+    QCOMPARE(merged->layerName(), QStringLiteral("Merge"));
+    layers = document->annotationLayers();
+    QVERIFY(std::any_of(layers.cbegin(), layers.cend(), [](const Okular::AnnotationLayer &layer) { return layer.name == QLatin1String("Merge"); }));
+    QVERIFY(document->deleteAnnotationLayer(QStringLiteral("Merge"), defaultLayer));
+    QVERIFY(!document->deleteAnnotationLayer(defaultLayer));
+
+    QVERIFY(document->createAnnotationLayer(QStringLiteral("Discard")));
+    auto *discarded = makeAnnotation(QStringLiteral("geom"), QStringLiteral("layer-delete-test"));
+    document->addPageAnnotation(0, discarded);
+    QVERIFY(document->setAnnotationLayer(discarded, QStringLiteral("Discard")));
+    QVERIFY(document->deleteAnnotationLayer(QStringLiteral("Discard")));
+    QVERIFY(!findAnnotation(document->page(0), QStringLiteral("layer-delete-test")));
+    document->undo();
+    QVERIFY(findAnnotation(document->page(0), QStringLiteral("layer-delete-test")));
+    layers = document->annotationLayers();
+    QVERIFY(std::any_of(layers.cbegin(), layers.cend(), [](const Okular::AnnotationLayer &layer) { return layer.name == QLatin1String("Discard"); }));
 }
 
 void AnnotationPersistenceTest::rotatesGeomAppearance()

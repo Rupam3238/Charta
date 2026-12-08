@@ -78,6 +78,7 @@ class MiniBarLogic;
 class FileKeeper;
 class Reviews;
 class BookmarkList;
+class AnnotationLayersWidget;
 class DrawingToolActions;
 class SignaturePanel;
 class DocumentBuilderWidget;
@@ -465,8 +466,10 @@ private:
     QPointer<PageSizeLabel> m_pageSizeLabel;
     QPointer<Reviews> m_reviewsWidget;
     QPointer<BookmarkList> m_bookmarkList;
+    QPointer<AnnotationLayersWidget> m_annotationLayersWidget;
     QPointer<SignaturePanel> m_signaturePanel;
     QPointer<QDialog> m_signatureDialog;
+    QPointer<QObject> m_optionsPanelHost;
 
     // Right-hand side of the window: either the document view (index 0) or the Document Builder
     // page (index 1). Everything that belongs to the document view (the options bar, the find bar,

@@ -133,6 +133,7 @@ public:
     void deleteSelectedAnnotations();
     void selectAnnotation(Okular::Annotation *annotation, int pageNumber);
     void selectAnnotations(const QList<Okular::Annotation *> &annotations, int pageNumber);
+    void setAnnotationSelectionLayer(const QString &name);
 
     bool areSourceLocationsShownGraphically() const;
     void setShowSourceLocationsGraphically(bool show);
@@ -172,6 +173,7 @@ public Q_SLOTS:
 #endif
 
 Q_SIGNALS:
+    void annotationSelectionChanged(const QList<Okular::Annotation *> &annotations);
     void rightClick(const Okular::Page *, const QPoint);
     void mouseBackButtonClick();
     void mouseForwardButtonClick();

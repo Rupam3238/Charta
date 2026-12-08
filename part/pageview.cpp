@@ -230,6 +230,7 @@ public:
     QRectF annotationSelectionPathBounds;
     int mouseMode = 0;
     MouseAnnotation *mouseAnnotation = nullptr;
+    QString annotationSelectionLayerName;
     QFrame *annotationSelectionPanel = nullptr;
     QToolButton *annotationStrokesButton = nullptr;
     QToolButton *annotationCopyButton = nullptr;
@@ -402,7 +403,24 @@ PageView::PageView(QWidget *parent, Okular::Document *document)
     d->document = document;
     d->mouseMode = Okular::Settings::mouseMode();
     d->mouseAnnotation = new MouseAnnotation(this, document);
-    connect(d->mouseAnnotation, &MouseAnnotation::selectionChanged, this, &PageView::updateAnnotationSelectionPanel);
+    connect(d->mouseAnnotation, &MouseAnnotation::selectionChanged, this, [this] {
+        updateAnnotationSelectionPanel();
+        QList<Okular::Annotation *> annotations;
+        for (const AnnotationDescription &description : d->mouseAnnotation->selectedAnnotations()) {
+            if (description.annotation) {
+                annotations.append(description.annotation);
+            }
+        }
+        Q_EMIT annotationSelectionChanged(annotations);
+    });
+    connect(d->document, &Okular::Document::annotationLayersChanged, this, [this] {
+        const auto layers = d->document->annotationLayers();
+        if (!d->annotationSelectionLayerName.isEmpty()
+            && std::none_of(layers.cbegin(), layers.cend(), [this](const Okular::AnnotationLayer &layer) { return layer.name == d->annotationSelectionLayerName; })) {
+            d->annotationSelectionLayerName = d->document->currentAnnotationLayer();
+        }
+        d->mouseAnnotation->setSelectionLayerName(d->annotationSelectionLayerName);
+    });
     d->messageWindow = new PageViewMessage(this);
     d->annotationSelectionPanel = new QFrame(viewport());
     d->annotationSelectionPanel->setFrameShape(QFrame::StyledPanel);
@@ -723,6 +741,15 @@ void PageView::selectAnnotations(const QList<Okular::Annotation *> &annotations,
             return;
         }
     }
+}
+
+void PageView::setAnnotationSelectionLayer(const QString &name)
+{
+    d->annotationSelectionLayerName = name;
+    if (!name.isEmpty()) {
+        d->document->setCurrentAnnotationLayer(name);
+    }
+    d->mouseAnnotation->setSelectionLayerName(name);
 }
 
 void PageView::updateAnnotationSelectionPanel()

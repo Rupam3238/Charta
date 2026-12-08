@@ -18,6 +18,7 @@
 #include "../core/misc.h"
 #include "../core/page.h"
 #include "../part/annotationpopup.h"
+#include "../part/annotationlayerswidget.h"
 #include "../part/pageview.h"
 #include "../part/part.h"
 #include "../part/presentationwidget.h"
@@ -35,6 +36,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QFrame>
 #include <QImage>
 #include <QLineEdit>
 #include <QMimeData>
@@ -42,13 +44,16 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QStackedWidget>
 #include <QTabletEvent>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QUrl>
 
 namespace Okular
@@ -91,6 +96,10 @@ private Q_SLOTS:
     void testSaveAsToSymlink();
     void testSaveIsSymlink();
     void testSidebarItemAfterSaving();
+    void testLayersButtonOpensPanel();
+    void testLayerVisibilityCheckbox();
+    void testLayerRestrictedAnnotationSelection();
+    void testMoveAnnotationFromLayerPanel();
     void testViewModeSavingPerFile();
     void testSaveAsUndoStackAnnotations();
     void testSaveAsUndoStackAnnotations_data();
@@ -1371,6 +1380,195 @@ void PartTest::testSidebarItemAfterSaving()
 
     // Check it is still thumbnails after saving
     QCOMPARE(currentSidebarItem, part.m_sidebar->currentItem());
+}
+
+void PartTest::testLayersButtonOpensPanel()
+{
+    Okular::Part part(nullptr, {});
+    QWidget *pageViewContainer = part.m_pageView->parentWidget();
+    QToolButton *layersButton = pageViewContainer->findChild<QToolButton *>(QStringLiteral("optionsLayersButton"));
+    QVERIFY(layersButton);
+    QVERIFY(!layersButton->toolTip().isEmpty());
+    QVERIFY(!layersButton->icon().isNull());
+
+    QFrame *panel = pageViewContainer->findChild<QFrame *>(QStringLiteral("optionsPanel"));
+    QVERIFY(panel);
+    QStackedWidget *panelStack = panel->findChild<QStackedWidget *>();
+    QVERIFY(panelStack);
+    QVERIFY(panelStack->widget(4)->findChild<QObject *>(QStringLiteral("annotationLayersTree")));
+    QVERIFY(panelStack->widget(4)->findChild<QToolButton *>(QStringLiteral("deleteAnnotationLayerButton")));
+
+    layersButton->click();
+    QVERIFY(!panel->isHidden());
+    QCOMPARE(panelStack->currentIndex(), 4);
+    layersButton->click();
+    QVERIFY(panel->isHidden());
+}
+
+void PartTest::testLayerVisibilityCheckbox()
+{
+    Okular::Part part(nullptr, {});
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file1.pdf")));
+    QVERIFY(!part.m_document->annotationLayers().isEmpty());
+    const QString layerName = part.m_document->annotationLayers().constFirst().name;
+    auto *annotation = new Okular::TextAnnotation;
+    annotation->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    annotation->setContents(QStringLiteral("visibility toggle"));
+    annotation->setTextType(Okular::TextAnnotation::InPlace);
+    part.m_document->addPageAnnotation(0, annotation);
+
+    QTreeWidget *tree = part.m_annotationLayersWidget->findChild<QTreeWidget *>(QStringLiteral("annotationLayersTree"));
+    QVERIFY(tree);
+    const auto findLayer = [tree, &layerName] {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *candidate = tree->topLevelItem(i);
+            if (candidate->text(0) == layerName) {
+                return candidate;
+            }
+        }
+        return static_cast<QTreeWidgetItem *>(nullptr);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(findLayer() && findLayer()->childCount() > 0, 5000);
+    QTreeWidgetItem *layer = findLayer();
+    QVERIFY(layer);
+    QVERIFY(!layer->isExpanded());
+    QVERIFY(layer->childCount() > 0);
+    layer->setCheckState(0, Qt::Unchecked);
+
+    const auto layers = part.m_document->annotationLayers();
+    const auto hiddenLayer = std::find_if(layers.cbegin(), layers.cend(), [&layerName](const Okular::AnnotationLayer &candidate) { return candidate.name == layerName; });
+    QVERIFY(hiddenLayer != layers.cend());
+    QVERIFY(!hiddenLayer->visible);
+    QVERIFY(annotation->isLayerHidden());
+}
+
+void PartTest::testLayerRestrictedAnnotationSelection()
+{
+    Okular::Part part(nullptr, {});
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file1.pdf")));
+    part.widget()->show();
+    part.widget()->resize(800, 600);
+    QVERIFY(QTest::qWaitForWindowExposed(part.widget()));
+
+    QVERIFY(part.m_document->createAnnotationLayer(QStringLiteral("Construction")));
+
+    auto *annotation = new Okular::TextAnnotation;
+    annotation->setBoundingRectangle(Okular::NormalizedRect(0.4, 0.4, 0.6, 0.6));
+    annotation->setContents(QStringLiteral("selection filter target"));
+    annotation->setTextType(Okular::TextAnnotation::InPlace);
+    part.m_document->addPageAnnotation(0, annotation);
+
+    QTreeWidget *tree = part.m_annotationLayersWidget->findChild<QTreeWidget *>(QStringLiteral("annotationLayersTree"));
+    QVERIFY(tree);
+    auto *layersButton = part.m_pageView->parentWidget()->findChild<QToolButton *>(QStringLiteral("optionsLayersButton"));
+    QVERIFY(layersButton);
+    layersButton->click();
+
+    const auto findTopLevel = [tree](const QString &name) {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *item = tree->topLevelItem(i);
+            if (item->text(0) == name) {
+                return item;
+            }
+        }
+        return static_cast<QTreeWidgetItem *>(nullptr);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(findTopLevel(QStringLiteral("Construction")), 5000);
+    QTreeWidgetItem *constructionLayer = findTopLevel(QStringLiteral("Construction"));
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualItemRect(constructionLayer).center());
+
+    const QString defaultLayerName = part.m_document->annotationLayers().constFirst().name;
+    QTRY_VERIFY_WITH_TIMEOUT(findTopLevel(defaultLayerName) && findTopLevel(defaultLayerName)->childCount() > 0, 5000);
+    QTreeWidgetItem *defaultLayer = findTopLevel(defaultLayerName);
+    QTreeWidgetItem *annotationItem = nullptr;
+    for (int i = 0; i < defaultLayer->childCount(); ++i) {
+        if (defaultLayer->child(i)->text(0).contains(QStringLiteral("selection filter target"))) {
+            annotationItem = defaultLayer->child(i);
+            break;
+        }
+    }
+    QVERIFY(annotationItem);
+
+    const int width = part.m_pageView->horizontalScrollBar()->maximum() + part.m_pageView->viewport()->width();
+    const int height = part.m_pageView->verticalScrollBar()->maximum() + part.m_pageView->viewport()->height();
+    const QPoint annotationPosition(width * 0.5, height * 0.5);
+    QTest::mouseClick(part.m_pageView->viewport(), Qt::LeftButton, Qt::NoModifier, annotationPosition);
+    QVERIFY(!annotationItem->isSelected());
+    QTest::keyClick(part.m_pageView, Qt::Key_Delete);
+    QVERIFY(part.m_document->page(0)->annotations().contains(annotation));
+
+    QTreeWidgetItem *allLayers = findTopLevel(QStringLiteral("All Layers"));
+    QVERIFY(allLayers);
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualItemRect(allLayers).center());
+    QTest::mouseClick(part.m_pageView->viewport(), Qt::LeftButton, Qt::NoModifier, annotationPosition);
+    QTRY_VERIFY(annotationItem->isSelected());
+    QTest::keyClick(part.m_pageView, Qt::Key_Delete);
+    QTRY_VERIFY(!part.m_document->page(0)->annotations().contains(annotation));
+}
+
+void PartTest::testMoveAnnotationFromLayerPanel()
+{
+    Okular::Part part(nullptr, {});
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file1.pdf")));
+    const QString defaultLayer = part.m_document->annotationLayers().constFirst().name;
+    QVERIFY(part.m_document->createAnnotationLayer(QStringLiteral("Construction")));
+
+    auto *annotation = new Okular::TextAnnotation;
+    annotation->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    annotation->setContents(QStringLiteral("move from layer panel"));
+    annotation->setTextType(Okular::TextAnnotation::InPlace);
+    part.m_document->addPageAnnotation(0, annotation);
+
+    auto *tree = part.m_annotationLayersWidget->findChild<QTreeWidget *>(QStringLiteral("annotationLayersTree"));
+    QVERIFY(tree);
+    auto *layersButton = part.m_pageView->parentWidget()->findChild<QToolButton *>(QStringLiteral("optionsLayersButton"));
+    QVERIFY(layersButton);
+    layersButton->click();
+
+    const auto findLayer = [tree, &defaultLayer] {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *candidate = tree->topLevelItem(i);
+            if (candidate->text(0) == defaultLayer) {
+                return candidate;
+            }
+        }
+        return static_cast<QTreeWidgetItem *>(nullptr);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(findLayer() && findLayer()->childCount() > 0, 5000);
+    QTreeWidgetItem *sourceLayer = findLayer();
+    sourceLayer->setExpanded(true);
+    QTreeWidgetItem *annotationItem = nullptr;
+    for (int i = 0; i < sourceLayer->childCount(); ++i) {
+        if (sourceLayer->child(i)->text(0).contains(QStringLiteral("move from layer panel"))) {
+            annotationItem = sourceLayer->child(i);
+            break;
+        }
+    }
+    QVERIFY(annotationItem);
+    annotationItem->setSelected(true);
+
+    QTimer::singleShot(0, [] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu) {
+            return;
+        }
+        for (QAction *action : menu->actions()) {
+            QMenu *moveMenu = action->menu();
+            if (!moveMenu || action->text() != QStringLiteral("Move to Layer")) {
+                continue;
+            }
+            for (QAction *target : moveMenu->actions()) {
+                if (target->text() == QStringLiteral("Construction")) {
+                    target->trigger();
+                    return;
+                }
+            }
+        }
+    });
+    const QPoint contextPosition = tree->visualItemRect(annotationItem).center();
+    QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, contextPosition));
+    QCOMPARE(annotation->layerName(), QStringLiteral("Construction"));
+    layersButton->click();
 }
 
 void PartTest::testViewModeSavingPerFile()

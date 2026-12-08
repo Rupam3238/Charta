@@ -486,6 +486,8 @@ public:
      */
     virtual QAbstractItemModel *layersModel() const;
 
+    virtual QList<AnnotationLayer> annotationLayers() const;
+
     /**
      * Calls the backend to execute a BackendOpaqueAction @p action and returns BackendOpaqueAction result
      */

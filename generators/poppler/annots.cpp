@@ -123,8 +123,9 @@ static void applyFrameRotationToPopplerAnnotation(const Okular::Annotation *okul
 #endif
 
 // Poppler and Okular share the same flag values, but we don't want to export internal flags
-static int maskExportedFlags(int flags)
+static int maskExportedFlags(const Okular::Annotation *annotation)
 {
+    const int flags = annotation->flags() | (annotation->isLayerHidden() ? Okular::Annotation::Hidden : 0);
     return flags &
         (Okular::Annotation::Hidden | Okular::Annotation::FixedSize | Okular::Annotation::FixedRotation | Okular::Annotation::DenyPrint | Okular::Annotation::DenyWrite | Okular::Annotation::DenyDelete |
          Okular::Annotation::ToggleHidingOnMouse);
@@ -391,7 +392,7 @@ static void setSharedAnnotationPropertiesToPopplerAnnotation(const Okular::Annot
 
     // Note: flags and boundary must be set first in order to correctly handle
     // FixedRotation annotations.
-    popplerAnnotation->setFlags(static_cast<Poppler::Annotation::Flags>(maskExportedFlags(okularAnnotation->flags())));
+    popplerAnnotation->setFlags(static_cast<Poppler::Annotation::Flags>(maskExportedFlags(okularAnnotation)));
     popplerAnnotation->setBoundary(normRectToRectF(okularAnnotation->boundingRectangle()));
 
     popplerAnnotation->setStyle(okularToPoppler(okularAnnotation->style()));
@@ -1094,7 +1095,7 @@ void PopplerAnnotationProxy::notifyModification(const Okular::Annotation *okl_an
     // Set basic properties
     // Note: flags and boundary must be set first in order to correctly handle
     // FixedRotation annotations.
-    ppl_ann->setFlags(static_cast<Poppler::Annotation::Flags>(maskExportedFlags(okl_ann->flags())));
+    ppl_ann->setFlags(static_cast<Poppler::Annotation::Flags>(maskExportedFlags(okl_ann)));
     ppl_ann->setBoundary(normRectToRectF(okl_ann->boundingRectangle()));
 
     ppl_ann->setAuthor(okl_ann->author());

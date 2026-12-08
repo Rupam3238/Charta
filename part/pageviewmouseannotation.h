@@ -94,6 +94,7 @@ public:
     void selectAnnotationsInRect(PageViewItem *pageViewItem, const QRect &selectionRect);
     void selectAnnotationsInLasso(PageViewItem *pageViewItem, const QPolygonF &selectionPath);
     void setAnnotationOnlySelection(bool enabled);
+    void setSelectionLayerName(const QString &name);
 
     /* Process a key event. */
     void routeKeyPressEvent(const QKeyEvent *e);
@@ -166,6 +167,7 @@ Q_SIGNALS:
     void selectionChanged();
 
 private:
+    bool isSelectable(const Okular::Annotation *annotation) const;
     void setState(MouseAnnotationState state, const AnnotationDescription &ad);
     QRect selectedBoundingRect() const;
     void updateHover(PageViewItem *pageViewItem, const QPoint eventPos);
@@ -221,6 +223,7 @@ private:
     bool m_selectionMoveChanged = false;
     bool m_selectionResizeUndoMacroOpen = false;
     bool m_annotationOnlySelection = false;
+    QString m_selectionLayerName;
     QTimer m_moveTimer;
     QPoint m_pendingMovePos;
     Qt::KeyboardModifiers m_pendingMoveModifiers = Qt::NoModifier;

@@ -584,6 +584,15 @@ public:
      */
     void addPageAnnotation(int page, Annotation *annotation);
 
+    QList<AnnotationLayer> annotationLayers() const;
+    QString currentAnnotationLayer() const;
+    void setCurrentAnnotationLayer(const QString &name);
+    bool createAnnotationLayer(const QString &name);
+    bool renameAnnotationLayer(const QString &oldName, const QString &newName);
+    bool setAnnotationLayerVisible(const QString &name, bool visible);
+    bool setAnnotationLayer(Annotation *annotation, const QString &name);
+    bool deleteAnnotationLayer(const QString &name, const QString &mergeIntoLayer = {});
+
     /**
      * Returns the index of @p annotation on the given @p page, or -1 if it is not present.
      */
@@ -1441,6 +1450,8 @@ public Q_SLOTS:
     void refreshPixmaps(int pageNumber);
 
 Q_SIGNALS:
+    void annotationLayersChanged();
+
     /**
      * This signal is emitted whenever the document is about to close.
      * @since 1.5.3

@@ -66,6 +66,11 @@ struct CHARTACORE_EXPORT AnnotationFrame {
     double rotation = 0.0;
 };
 
+struct CHARTACORE_EXPORT AnnotationLayer {
+    QString name;
+    bool visible = true;
+};
+
 /**
  * @short Helper class for (recursive) annotation retrieval/storage.
  */
@@ -298,6 +303,18 @@ public:
      * Returns the unique name of the annotation.
      */
     QString uniqueName() const;
+
+    /**
+     * Sets the name of the annotation layer this annotation belongs to.
+     */
+    void setLayerName(const QString &name);
+
+    /**
+     * Returns the name of the annotation layer this annotation belongs to.
+     */
+    QString layerName() const;
+    void setLayerHidden(bool hidden);
+    bool isLayerHidden() const;
 
     /**
      * Sets the last modification @p date of the annotation.

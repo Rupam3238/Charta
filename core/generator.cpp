@@ -559,6 +559,11 @@ QAbstractItemModel *Generator::layersModel() const
     return nullptr;
 }
 
+QList<AnnotationLayer> Generator::annotationLayers() const
+{
+    return {};
+}
+
 TextRequest::TextRequest()
     : d(new TextRequestPrivate)
 {

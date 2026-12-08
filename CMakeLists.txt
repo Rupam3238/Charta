@@ -627,6 +627,7 @@ if(BUILD_DESKTOP)
     part/annotationcolorhistory.cpp
     part/annotwindow.cpp
     part/annotationmodel.cpp
+    part/annotationlayerswidget.cpp
     part/annotationpopup.cpp
     part/annotationpropertiesdialog.cpp
     part/annotationproxymodels.cpp
