@@ -81,12 +81,12 @@ static double normalizedAngleDelta(double delta)
     return delta;
 }
 
-static double snapRotationAngle(double angle, bool forceSnap)
+static double snapRotationAngle(double angle)
 {
     constexpr double step = M_PI / 12.0;
-    constexpr double tolerance = M_PI / 36.0;
+    constexpr double tolerance = M_PI / 90.0;
     const double snappedAngle = std::round(angle / step) * step;
-    return forceSnap || std::abs(angle - snappedAngle) <= tolerance ? snappedAngle : angle;
+    return std::abs(angle - snappedAngle) <= tolerance ? snappedAngle : angle;
 }
 
 static QCursor rotationCursor()
@@ -1497,7 +1497,7 @@ void MouseAnnotation::performCommand(const QPoint newPos, Qt::KeyboardModifiers 
         const QPointF mousePagePoint = QPointF(newPos - pageViewItemRect.topLeft());
         const double currentAngle = std::atan2(mousePagePoint.y() - center.y(), mousePagePoint.x() - center.x());
         double totalDelta = normalizedAngleDelta(currentAngle - m_rotationStartMouseAngle);
-        totalDelta = snapRotationAngle(totalDelta, (modifiers & Qt::ShiftModifier) != Qt::NoModifier);
+        totalDelta = snapRotationAngle(totalDelta);
         m_rotationDisplayAngle = totalDelta;
         applyLiveRotation(totalDelta);
     } else if (isResized()) {
