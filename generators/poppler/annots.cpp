@@ -627,7 +627,31 @@ static void setInkAppearanceStream(const Okular::InkAnnotation *okularAnnotation
     QByteArray appearance = okularAnnotation->styledAppearanceStream();
     QRectF boundingBox = okularAnnotation->appearanceBoundingBox().normalized();
 
-    const double frameRotation = okularAnnotation->frame().rotation;
+    const Okular::AnnotationFrame frame = okularAnnotation->frame();
+
+    // The stored stream keeps the size the stroke was drawn at, while resizing only changes the annotation frame.
+    // Bring the stream to the current frame size *before* rotating it: otherwise the viewer has to stretch the
+    // rotated bounding box of the original-size stream into the rotated bounds of the resized frame, which shears
+    // the stroke every time the appearance is rewritten (property change, undo/redo, save).
+    if (page && qFuzzyIsNull(boundingBox.x()) && qFuzzyIsNull(boundingBox.y()) && boundingBox.width() > 1e-9 && boundingBox.height() > 1e-9) {
+        const QSizeF pageSize = page->pageSizeF();
+        const double targetWidth = frame.size.width() * pageSize.width();
+        const double targetHeight = frame.size.height() * pageSize.height();
+        if (std::isfinite(targetWidth) && std::isfinite(targetHeight) && targetWidth > 1e-9 && targetHeight > 1e-9) {
+            const double scaleX = targetWidth / boundingBox.width();
+            const double scaleY = targetHeight / boundingBox.height();
+            if (std::abs(scaleX - 1.0) > 1e-6 || std::abs(scaleY - 1.0) > 1e-6) {
+                QByteArray scaled = "q\n";
+                scaled += pdfNumber(scaleX) + " 0 0 " + pdfNumber(scaleY) + " 0 0 cm\n";
+                scaled += appearance;
+                scaled += "\nQ\n";
+                appearance = scaled;
+                boundingBox = QRectF(0, 0, targetWidth, targetHeight);
+            }
+        }
+    }
+
+    const double frameRotation = frame.rotation;
     if (!qFuzzyIsNull(frameRotation) && !boundingBox.isNull()) {
         const double radians = -frameRotation; // Okular clockwise -> PDF counter-clockwise
         const double c = std::cos(radians);

@@ -30,7 +30,7 @@ class OKULARPART_EXPORT AnnotationPopup : public QObject
 
 public:
     static constexpr const char *annotationClipboardMimeType = "application/x-okular-annotation+xml";
-    static constexpr const int annotationClipboardFormatVersion = 2;
+    static constexpr const int annotationClipboardFormatVersion = 3;
 
     /**
      * Describes the structure of the popup menu.

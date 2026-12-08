@@ -80,6 +80,7 @@ private Q_SLOTS:
     void cleanup();
 
     void testLineResizeAndFixedSize();
+    void testInkAdjustSurvivesLargeGroupMemberJumps();
     void testFrameAabbAtAllQuadrants();
     void testMovePreservesAngleAndSize();
     void testResizePreservesAngleAndScalesPoints();
@@ -154,6 +155,40 @@ void AnnotationRotationTest::testLineResizeAndFixedSize()
     QVERIFY(!line->canBeResized());
     line->setFlags(line->flags() & ~Okular::Annotation::FixedSize);
     QVERIFY(line->canBeResized());
+}
+
+void AnnotationRotationTest::testInkAdjustSurvivesLargeGroupMemberJumps()
+{
+    // A thin member far from the anchor of a group resize has to jump further than its own width.
+    auto *ink = new Okular::InkAnnotation;
+    ink->setInkPaths({{Okular::NormalizedPoint(0.80, 0.30), Okular::NormalizedPoint(0.82, 0.40), Okular::NormalizedPoint(0.84, 0.50)}});
+    ink->setBoundingRectangle(Okular::NormalizedRect(0.80, 0.30, 0.84, 0.50));
+    m_document->addPageAnnotation(0, ink);
+
+    const QList<Okular::NormalizedPoint> before = ink->inkPaths().constFirst();
+    const Okular::NormalizedRect beforeBounds = ink->boundingRectangle();
+
+    // Move far to the left in a single step (width 0.04, jump 0.5) while keeping the aspect: scale 1.0 in x
+    ink->adjust(Okular::NormalizedPoint(-0.5, 0.0), Okular::NormalizedPoint(-0.5, 0.0));
+    QVERIFY(std::abs(ink->boundingRectangle().left - 0.30) < tolerance);
+    QVERIFY(std::abs(ink->boundingRectangle().right - 0.34) < tolerance);
+    comparePoint(ink->inkPaths().constFirst().at(1), Okular::NormalizedPoint(0.32, 0.40), "a pure jump must keep the stroke shape");
+
+    // Move to the right past the old right edge while growing: [0.30, 0.34] -> [0.60, 0.90]
+    ink->adjust(Okular::NormalizedPoint(0.30, 0.0), Okular::NormalizedPoint(0.56, 0.0));
+    QVERIFY(std::abs(ink->boundingRectangle().left - 0.60) < tolerance);
+    QVERIFY(std::abs(ink->boundingRectangle().right - 0.90) < tolerance);
+
+    // Applying the inverse deltas in one go must restore the original geometry
+    ink->adjust(Okular::NormalizedPoint(-0.30, 0.0), Okular::NormalizedPoint(-0.56, 0.0));
+    ink->adjust(Okular::NormalizedPoint(0.5, 0.0), Okular::NormalizedPoint(0.5, 0.0));
+    QVERIFY(std::abs(ink->boundingRectangle().left - beforeBounds.left) < tolerance);
+    QVERIFY(std::abs(ink->boundingRectangle().right - beforeBounds.right) < tolerance);
+    const QList<Okular::NormalizedPoint> after = ink->inkPaths().constFirst();
+    QCOMPARE(after.size(), before.size());
+    for (qsizetype i = 0; i < after.size(); ++i) {
+        comparePoint(after.at(i), before.at(i), "adjust and its inverse must restore every ink point");
+    }
 }
 
 void AnnotationRotationTest::testFrameAabbAtAllQuadrants()

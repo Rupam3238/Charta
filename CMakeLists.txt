@@ -291,6 +291,14 @@ if (NOT QPDF_LINK_TARGET)
         # Belt and braces: qpdf compiles the static library from the object library above, but
         # if that ever changes to compiling the sources itself it would lose PIC again.
         set_target_properties(libqpdf PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        # qpdf's own sources are built with -w above, but its public headers are still compiled as part of
+        # Charta's code (generator_pdf.cpp, part.cpp) and spam the build with third-party warnings. Hand the
+        # include directory to consumers as a *system* include so GCC/Clang stay silent about those headers.
+        get_target_property(_charta_qpdf_includes libqpdf INTERFACE_INCLUDE_DIRECTORIES)
+        if (_charta_qpdf_includes)
+            set_property(TARGET libqpdf APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES ${_charta_qpdf_includes})
+        endif()
+        unset(_charta_qpdf_includes)
         set(QPDF_LINK_TARGET libqpdf)
     endif()
 

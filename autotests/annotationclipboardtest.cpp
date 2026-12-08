@@ -26,6 +26,7 @@ private Q_SLOTS:
     void testCopy();
     void testCopyPaste();
     void testCopyPasteAcrossDocuments();
+    void testCopyPastePreservesInkAppearance();
     void testCopyPasteLegacyClipboard();
     void testCopyPasteWrongVersion();
     void testClipboardMimetype();
@@ -178,6 +179,32 @@ void AnnotationClipboardTest::testCopyPasteAcrossDocuments()
     QVERIFY(std::abs((pastedPath.constLast().y - pastedPath.constFirst().y) * destination.page(0)->height()
                      - (sourcePath.constLast().y - sourcePath.constFirst().y) * m_document->page(0)->height())
             < 1e-8);
+}
+
+void AnnotationClipboardTest::testCopyPastePreservesInkAppearance()
+{
+    const QByteArray stream("q\n0 0 0 rg\n0 0 m\n10 0 l\n10 5 l\nf\nQ\n");
+    const QRectF streamBounds(0, 0, 12.5, 7.25);
+
+    auto *originalInk = new Okular::InkAnnotation();
+    originalInk->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.3, 0.3));
+    originalInk->setInkPaths({{Okular::NormalizedPoint(0.1, 0.1), Okular::NormalizedPoint(0.2, 0.25), Okular::NormalizedPoint(0.3, 0.3)}});
+    originalInk->setSessionPressures({{0.25, 0.5, 1.0}}, 2.0);
+    originalInk->setAppearanceStream(stream, streamBounds);
+
+    AnnotationPopup popup(m_document, AnnotationPopup::SingleAnnotationMode);
+    popup.addAnnotation(originalInk, 0);
+    popup.doCopyAnnotations();
+    delete originalInk;
+
+    const QList<Okular::Annotation *> pasted = popup.pasteAnnotationToPage(0);
+    QCOMPARE(pasted.size(), 1);
+    QCOMPARE(pasted.constFirst()->subType(), Okular::Annotation::AInk);
+    const auto *pastedInk = static_cast<const Okular::InkAnnotation *>(pasted.constFirst());
+    QCOMPARE(pastedInk->appearanceStream(), stream);
+    QCOMPARE(pastedInk->appearanceBoundingBox(), streamBounds);
+    QCOMPARE(pastedInk->sessionPressures().size(), 1);
+    QCOMPARE(pastedInk->sessionPressures().constFirst().size(), 3);
 }
 
 void AnnotationClipboardTest::testCopyPasteLegacyClipboard()

@@ -1442,13 +1442,40 @@ void AnnotationPrivate::translate(const NormalizedPoint &coord)
     }
 }
 
+namespace
+{
+// Moves the two edges of one axis of a boundary by their own deltas and keeps the result on the page.
+// Each edge is limited by the page, never by the other edge's *old* position: a member of a resized group
+// translates and scales at the same time, so its left edge may legitimately jump past its old right edge.
+// Clamping against the old opposite edge squashed such members into a sliver and made redo/undo (which apply
+// the summed deltas in one go) give a different result than the live preview.
+void adjustAxis(double &low, double &high, double lowDelta, double highDelta)
+{
+    const bool lowMoved = !qFuzzyIsNull(lowDelta);
+    const bool highMoved = !qFuzzyIsNull(highDelta);
+    // Do not touch an edge that is not asked to move, even when the stored boundary lies slightly outside the page
+    const double lowerLimit = qMin(0.0, low);
+    const double upperLimit = qMax(1.0, high);
+    double newLow = lowMoved ? qBound(lowerLimit, low + lowDelta, upperLimit) : low;
+    double newHigh = highMoved ? qBound(lowerLimit, high + highDelta, upperLimit) : high;
+    if (newHigh < newLow) {
+        if (lowMoved && !highMoved) {
+            newLow = newHigh;
+        } else if (highMoved && !lowMoved) {
+            newHigh = newLow;
+        } else {
+            newLow = newHigh = (newLow + newHigh) / 2.0;
+        }
+    }
+    low = newLow;
+    high = newHigh;
+}
+}
+
 void AnnotationPrivate::adjust(const NormalizedPoint &deltaCoord1, const NormalizedPoint &deltaCoord2)
 {
-    m_boundary.left = m_boundary.left + qBound(-m_boundary.left, deltaCoord1.x, m_boundary.right - m_boundary.left);
-    m_boundary.top = m_boundary.top + qBound(-m_boundary.top, deltaCoord1.y, m_boundary.bottom - m_boundary.top);
-    ;
-    m_boundary.right = m_boundary.right + qBound(m_boundary.left - m_boundary.right, deltaCoord2.x, 1. - m_boundary.right);
-    m_boundary.bottom = m_boundary.bottom + qBound(m_boundary.top - m_boundary.bottom, deltaCoord2.y, 1. - m_boundary.bottom);
+    adjustAxis(m_boundary.left, m_boundary.right, deltaCoord1.x, deltaCoord2.x);
+    adjustAxis(m_boundary.top, m_boundary.bottom, deltaCoord1.y, deltaCoord2.y);
 
     if (m_frameInitialized && qFuzzyIsNull(m_rotation)) {
         updateFrameFromBoundary();

@@ -260,6 +260,58 @@ bool annotationSupportsCopy(const Okular::Annotation *annotation)
     return false;
 }
 
+// Session-only ink appearance data is not part of Annotation::store(), so it has to travel in the clipboard separately.
+constexpr const char *inkAppearanceAttribute = "ink-appearance";
+constexpr const char *inkAppearanceBoundsAttribute = "ink-appearance-bounds";
+
+QString clipboardNumber(double value)
+{
+    return QString::number(value, 'g', std::numeric_limits<double>::max_digits10);
+}
+
+void storeInkAppearance(const Okular::Annotation *annotation, QDomElement &element)
+{
+    if (annotation->subType() != Okular::Annotation::AInk) {
+        return;
+    }
+    const auto *ink = static_cast<const Okular::InkAnnotation *>(annotation);
+    const QByteArray stream = ink->appearanceStream();
+    const QRectF bounds = ink->appearanceBoundingBox();
+    if (stream.isEmpty() || bounds.isNull()) {
+        return;
+    }
+    element.setAttribute(QLatin1String(inkAppearanceAttribute), QString::fromLatin1(stream.toBase64()));
+    element.setAttribute(QLatin1String(inkAppearanceBoundsAttribute),
+                         clipboardNumber(bounds.x()) + QLatin1Char(' ') + clipboardNumber(bounds.y()) + QLatin1Char(' ') + clipboardNumber(bounds.width()) + QLatin1Char(' ') + clipboardNumber(bounds.height()));
+}
+
+void restoreInkAppearance(const QDomElement &element, Okular::Annotation *annotation)
+{
+    if (annotation->subType() != Okular::Annotation::AInk || !element.hasAttribute(QLatin1String(inkAppearanceAttribute)) || !element.hasAttribute(QLatin1String(inkAppearanceBoundsAttribute))) {
+        return;
+    }
+    const QByteArray stream = QByteArray::fromBase64(element.attribute(QLatin1String(inkAppearanceAttribute)).toLatin1());
+    const QStringList values = element.attribute(QLatin1String(inkAppearanceBoundsAttribute)).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (stream.isEmpty() || values.size() != 4) {
+        return;
+    }
+    double numbers[4];
+    for (int i = 0; i < 4; ++i) {
+        bool ok = false;
+        numbers[i] = values.at(i).toDouble(&ok);
+        if (!ok || !std::isfinite(numbers[i])) {
+            return;
+        }
+    }
+    const QRectF bounds(numbers[0], numbers[1], numbers[2], numbers[3]);
+    if (bounds.isNull()) {
+        return;
+    }
+    // The stream is stored in the source page's point units; when the target page has another size, the exporter
+    // rescales it to the pasted annotation's frame, so the bounds are kept as they were drawn.
+    static_cast<Okular::InkAnnotation *>(annotation)->setAppearanceStream(stream, bounds);
+}
+
 bool clipboardFormatVersionSupported(const QDomElement &root)
 {
     const QString versionAttributeName = QStringLiteral("version");
@@ -483,6 +535,7 @@ void AnnotationPopup::doCopyAnnotations()
     for (const AnnotPagePair &pair : std::as_const(mAnnotations)) {
         QDomElement annotationElement = document.createElement(QStringLiteral("annotation"));
         Okular::AnnotationUtils::storeAnnotation(pair.annotation, annotationElement, document);
+        storeInkAppearance(pair.annotation, annotationElement);
         const QSizeF pageSize = unrotatedPageSize(mDocument->page(pair.pageNumber));
         if (!validPageSize(pageSize)) {
             return;
@@ -561,6 +614,10 @@ QList<Okular::Annotation *> AnnotationPopup::pasteAnnotationToPage(int pageNumbe
                 qDeleteAll(annotations);
                 return {};
             }
+        }
+
+        if (formatVersion >= 3) {
+            restoreInkAppearance(element, annotation);
         }
 
         // Avoid duplicate uniqueName collisions when pasting annotations.
