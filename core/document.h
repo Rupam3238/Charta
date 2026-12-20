@@ -23,6 +23,7 @@
 #include <QList>
 #include <QObject>
 #include <QPrinter>
+#include <QSizeF>
 #include <QStringList>
 
 #include <QMimeType>
@@ -486,6 +487,12 @@ public:
      * differ an empty size object is returned.
      */
     QSizeF allPagesSize() const;
+
+    /// Converts a page size from the generator's internal metric to PDF points.
+    QSizeF pageSizeToPoints(const QSizeF &size) const;
+
+    /// Converts a size in PDF points to the generator's internal metric.
+    QSizeF pageSizeFromPoints(const QSizeF &size) const;
 
     /**
      * Returns the size string for the given @p page or an empty string

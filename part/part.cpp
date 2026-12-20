@@ -4804,9 +4804,10 @@ void Part::insertBlankPages(int index, const NewPageDialog::NewPageData &data)
         return;
     }
 
+    const QSizeF pageSize = m_document->pageSizeFromPoints(QSizeF(data.width, data.height));
     QList<Okular::Page *> newPages;
     for (int i = 0; i < data.count; ++i) {
-        auto *page = new Okular::Page(0, data.width, data.height, Okular::Rotation::Rotation0);
+        auto *page = new Okular::Page(0, pageSize.width(), pageSize.height(), Okular::Rotation::Rotation0);
         page->setBlank(data.backgroundColor);
         newPages.append(page);
     }
@@ -4823,7 +4824,8 @@ static QSizeF unrotatedPageSize(const Okular::Document *document, int pageNumber
         return QSizeF();
     }
     const bool swapped = static_cast<int>(document->rotation()) % 2 != 0;
-    return swapped ? QSizeF(page->height(), page->width()) : QSizeF(page->width(), page->height());
+    const QSizeF size = swapped ? QSizeF(page->height(), page->width()) : QSizeF(page->width(), page->height());
+    return document->pageSizeToPoints(size);
 }
 
 // Both slots open the same dialog; they only differ in the position it starts with, since the

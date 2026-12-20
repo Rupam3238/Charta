@@ -2367,6 +2367,15 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
                 m_pageView->viewport()->update(repaintRect.translated(-m_pageView->contentAreaPosition()));
             });
             handoff.timeout->start(5000);
+            // Self-healing: the stroke is only painted here until the page render that contains it arrives. If that has not
+            // happened after a while (the render was superseded or dropped), ask for a fresh one instead of letting the
+            // stroke vanish when the timeout above fires.
+            QTimer::singleShot(1500, this, [this, id = handoff.id] {
+                const auto it = std::find_if(m_pendingFreehandHandoffs.cbegin(), m_pendingFreehandHandoffs.cend(), [id](const PendingFreehandHandoff &entry) { return entry.id == id; });
+                if (it != m_pendingFreehandHandoffs.cend()) {
+                    m_document->refreshPixmaps(it->pageNumber);
+                }
+            });
             m_pendingFreehandHandoffs.push_back(std::move(handoff));
         }
 

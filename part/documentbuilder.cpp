@@ -38,10 +38,12 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QMimeData>
+#include <QMetaObject>
 #include <QPainter>
 #include <QPen>
 #include <QPointer>
 #include <QProgressDialog>
+#include <QRunnable>
 #include <QResizeEvent>
 #include <QScopeGuard>
 #include <QScopedPointer>
@@ -994,11 +996,15 @@ void DocumentBuilderView::wheelEvent(QWheelEvent *event)
 DocumentBuilderWidget::DocumentBuilderWidget(QWidget *parent)
     : QWidget(parent)
 {
+    m_exportPool.setMaxThreadCount(1);
     setObjectName(QStringLiteral("documentBuilder"));
     buildUi();
 }
 
-DocumentBuilderWidget::~DocumentBuilderWidget() = default;
+DocumentBuilderWidget::~DocumentBuilderWidget()
+{
+    m_exportPool.waitForDone();
+}
 
 DocumentBuilderModel *DocumentBuilderWidget::model() const
 {
@@ -1595,23 +1601,23 @@ void DocumentBuilderWidget::saveToTarget()
         return;
     }
 
-    QString error;
-    bool ok = false;
-    {
-        // Same non-cancelable busy state as Export: the writer runs on this thread.
-        setExportBusy(true);
-        const auto restore = qScopeGuard([this] { setExportBusy(false); });
-        ok = DocumentBuilderExport::exportPdf(pages, m_saveTarget, &error, /*allowSourceOverwrite=*/true);
-    }
+    const QString outputPath = m_saveTarget;
+    setExportBusy(true);
+    m_exportPool.start(QRunnable::create([this, pages, outputPath] {
+        QString error;
+        const bool ok = DocumentBuilderExport::exportPdf(pages, outputPath, &error, /*allowSourceOverwrite=*/true);
+        QMetaObject::invokeMethod(this, [this, ok, error, outputPath] {
+            setExportBusy(false);
+            if (!ok) {
+                KMessageBox::error(this, error.isEmpty() ? i18n("The document could not be saved.") : error, i18n("Save Failed"));
+                return;
+            }
 
-    if (!ok) {
-        KMessageBox::error(this, error.isEmpty() ? i18n("The document could not be saved.") : error, i18n("Save Failed"));
-        return;
-    }
-
-    // The part reloads the replaced document; the builder cannot keep referring to page numbers of
-    // a file whose contents it just changed.
-    Q_EMIT documentSaved(m_saveTarget);
+            // The part reloads the replaced document; the builder cannot keep referring to page numbers of
+            // a file whose contents it just changed.
+            Q_EMIT documentSaved(outputPath);
+        }, Qt::QueuedConnection);
+    }));
 }
 
 void DocumentBuilderWidget::updateExportActions()
@@ -1737,22 +1743,22 @@ void DocumentBuilderWidget::exportPages(const QList<QUuid> &selection)
         return;
     }
 
-    QString error;
-    bool ok = false;
-    {
-        // Synchronous, indeterminate and not cancelable (§2.7); the guard puts everything back.
-        setExportBusy(true);
-        const auto restore = qScopeGuard([this] { setExportBusy(false); });
-        ok = DocumentBuilderExport::exportPdf(pages, outputPath, &error);
-    }
+    const int pageCount = pages.size();
+    setExportBusy(true);
+    m_exportPool.start(QRunnable::create([this, pages, outputPath, pageCount] {
+        QString error;
+        const bool ok = DocumentBuilderExport::exportPdf(pages, outputPath, &error);
+        QMetaObject::invokeMethod(this, [this, ok, error, outputPath, pageCount] {
+            setExportBusy(false);
+            if (!ok) {
+                KMessageBox::error(this, error.isEmpty() ? i18n("The document could not be exported.") : error, i18n("Export Failed"));
+                return;
+            }
 
-    if (!ok) {
-        KMessageBox::error(this, error.isEmpty() ? i18n("The document could not be exported.") : error, i18n("Export Failed"));
-        return;
-    }
-
-    showExportSuccess(outputPath, pages.size());
-    Q_EMIT addRecentFile(outputPath);
+            showExportSuccess(outputPath, pageCount);
+            Q_EMIT addRecentFile(outputPath);
+        }, Qt::QueuedConnection);
+    }));
 }
 
 void DocumentBuilderWidget::showExportSuccess(const QString &path, int pageCount)
@@ -1805,8 +1811,7 @@ void DocumentBuilderWidget::setExportBusy(bool busy)
         m_exportProgress->setAutoClose(false);
         m_exportProgress->setAutoReset(false);
         m_exportProgress->show();
-        // Let the dialog paint once before the writer blocks. User input stays excluded, so nothing
-        // can be clicked while the export runs.
+        // Let the dialog paint before the worker starts. User input stays excluded while it runs.
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     } else {
         if (m_exportProgress) {

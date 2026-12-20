@@ -106,6 +106,7 @@ NewPageDialog::NewPageDialog(QWidget *parent, const QSizeF &referenceSize, Inser
     if (d->hasReference) {
         d->presetCombo->addItem(i18n("Same as the current page"), QVariant::fromValue(referenceSize));
     }
+    d->presetCombo->setObjectName(QStringLiteral("newPagePresetCombo"));
     // presets are stored in portrait orientation, in points
     d->presetCombo->addItem(i18n("A4 (210 × 297 mm)"), QVariant::fromValue(QSizeF(595.0, 842.0)));
     d->presetCombo->addItem(i18n("A3 (297 × 420 mm)"), QVariant::fromValue(QSizeF(842.0, 1191.0)));
@@ -119,14 +120,14 @@ NewPageDialog::NewPageDialog(QWidget *parent, const QSizeF &referenceSize, Inser
     d->widthSpinBox = new QDoubleSpinBox(sizeGroup);
     d->widthSpinBox->setRange(10.0, 5000.0);
     d->widthSpinBox->setSingleStep(10.0);
-    d->widthSpinBox->setDecimals(1);
+    d->widthSpinBox->setDecimals(3);
     sizeLayout->addWidget(d->widthSpinBox, 1, 1);
 
     sizeLayout->addWidget(new QLabel(i18n("Height (pt):"), sizeGroup), 2, 0);
     d->heightSpinBox = new QDoubleSpinBox(sizeGroup);
     d->heightSpinBox->setRange(10.0, 5000.0);
     d->heightSpinBox->setSingleStep(10.0);
-    d->heightSpinBox->setDecimals(1);
+    d->heightSpinBox->setDecimals(3);
     sizeLayout->addWidget(d->heightSpinBox, 2, 1);
 
     sizeLayout->addWidget(new QLabel(i18n("Orientation:"), sizeGroup), 3, 0);

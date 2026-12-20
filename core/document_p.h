@@ -155,6 +155,10 @@ public:
     bool canRemoveExternalAnnotations() const;
     CHARTACORE_EXPORT static QString docDataFileName(const QUrl &url, qint64 document_size);
     bool cancelRenderingBecauseOf(PixmapRequest *executingRequest, PixmapRequest *newRequest);
+    // Stops a page render whose result is already out of date (the annotations of the page changed under it) without
+    // throwing away the pixmap that is on screen. Returns true when a running render was told to stop.
+    bool abortExecutingRendering(int page);
+    void abortRequestSoftly(PixmapRequest *request);
 
     // Methods that implement functionality needed by undo commands
     void performAddPageAnnotation(int page, Annotation *annotation, int index = -1);

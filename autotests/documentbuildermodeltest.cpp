@@ -657,7 +657,10 @@ void DocumentBuilderModelTest::rendersImageThumbnail()
     QString error;
     QCOMPARE(model.addImage(dataFile(QStringLiteral("1500x300.png")), &error), 1);
 
-    const QImage image = model.data(model.index(0, 0), DocumentBuilderModel::ThumbnailRole).value<QImage>();
+    const QModelIndex index = model.index(0, 0);
+    QVERIFY(model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>().isNull());
+    QTRY_VERIFY_WITH_TIMEOUT(!model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>().isNull(), 20000);
+    const QImage image = model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>();
     QVERIFY(!image.isNull());
     QVERIFY(image.width() > 10);
     // 1500x300 is wide, so the thumbnail must be wider than it is tall.
@@ -804,6 +807,8 @@ void DocumentBuilderModelTest::imageThumbnailFollowsThePageSetup()
     QCOMPARE(model.addImage(dataFile(QStringLiteral("1500x300.png")), &error), 1);
 
     const QModelIndex index = model.index(0, 0);
+    QVERIFY(model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>().isNull());
+    QTRY_VERIFY_WITH_TIMEOUT(!model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>().isNull(), 20000);
     const QImage portrait = model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>();
     QVERIFY(!portrait.isNull());
     // The card shows the page (A4 landscape there), so its aspect follows the page, not the file.
@@ -817,6 +822,8 @@ void DocumentBuilderModelTest::imageThumbnailFollowsThePageSetup()
     QCOMPARE(model.setImageSettings(QList<QUuid>() << model.entryIdAt(0), settings), 1);
 
     const QSizeF pageSize = model.entryAt(0)->pageSize;
+    QVERIFY(model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>().isNull());
+    QTRY_VERIFY_WITH_TIMEOUT(!model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>().isNull(), 20000);
     const QImage wide = model.data(index, DocumentBuilderModel::ThumbnailRole).value<QImage>();
     QVERIFY(!wide.isNull());
     QVERIFY(wide.width() > wide.height());

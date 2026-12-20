@@ -1089,10 +1089,13 @@ void DocumentPrivate::performAddPageAnnotation(int page, Annotation *annotation,
     // add annotation to the page
     kp->addAnnotation(annotation, index);
 
-    // tell the annotation proxy
+    // tell the annotation proxy. The generator thread keeps its lock for the whole duration of a render, and that render
+    // is out of date from now on: stop it, or the GUI thread would sit here until the render has finished.
+    bool renderAborted = false;
     if (proxy && proxy->supports(AnnotationProxy::Addition)) {
         const int sourcePage = proxyPageNumber(page);
         if (sourcePage >= 0) {
+            renderAborted = abortExecutingRendering(page);
             proxy->notifyAddition(annotation, sourcePage);
         }
     }
@@ -1120,7 +1123,7 @@ void DocumentPrivate::performAddPageAnnotation(int page, Annotation *annotation,
     // notify observers about the change
     notifyAnnotationChanges(page);
 
-    if (annotation->flags() & Annotation::ExternallyDrawn) {
+    if ((annotation->flags() & Annotation::ExternallyDrawn) || renderAborted) {
         // Redraw everything, including ExternallyDrawn annotations. Must go through refreshAnnotationPixmaps(): adding
         // many annotations in one go (undoing an erase, pasting, ...) would otherwise start one page render per annotation.
         refreshAnnotationPixmaps(page);
@@ -1150,10 +1153,12 @@ void DocumentPrivate::performRemovePageAnnotation(int page, Annotation *annotati
         // a deferred sync of an annotation that is going away must never run
         m_annotationsPendingModify.remove(annotation);
 
-        // tell the annotation proxy
+        // tell the annotation proxy (see performAddPageAnnotation() for why a running render is stopped first)
+        bool renderAborted = false;
         if (proxy && proxy->supports(AnnotationProxy::Removal)) {
             const int sourcePage = proxyPageNumber(page);
             if (sourcePage >= 0) {
+                renderAborted = isExternallyDrawn && abortExecutingRendering(page);
                 proxy->notifyRemoval(annotation, sourcePage);
             }
         }
@@ -1163,7 +1168,7 @@ void DocumentPrivate::performRemovePageAnnotation(int page, Annotation *annotati
         // in case of success, notify observers about the change
         notifyAnnotationChanges(page);
 
-        if (isExternallyDrawn) {
+        if (isExternallyDrawn || renderAborted) {
             // Redraw everything, including ExternallyDrawn annotations
             refreshAnnotationPixmaps(page);
         }
@@ -1240,6 +1245,10 @@ void DocumentPrivate::performModifyPageAnnotation(int page, Annotation *annotati
     if (proxy && proxy->supports(AnnotationProxy::Modification)) {
         const int sourcePage = proxyPageNumber(page);
         if (sourcePage >= 0) {
+            if (appearanceChanged && (annotation->flags() & Annotation::ExternallyDrawn) && !(annotation->flags() & (Annotation::BeingMoved | Annotation::BeingResized | Annotation::BeingRotated))) {
+                // the refresh below re-renders the page, so the running render is out of date (see performAddPageAnnotation())
+                abortExecutingRendering(page);
+            }
             proxy->notifyModification(annotation, sourcePage, appearanceChanged);
         }
     }
@@ -3735,6 +3744,32 @@ QSizeF Document::allPagesSize() const
     return QSizeF();
 }
 
+QSizeF Document::pageSizeToPoints(const QSizeF &size) const
+{
+    if (!d->m_generator || d->m_generator->pagesSizeMetric() != Generator::Pixels) {
+        return size;
+    }
+
+    const QSizeF dpi = d->m_generator->dpi();
+    if (dpi.width() <= 0.0 || dpi.height() <= 0.0) {
+        return QSizeF();
+    }
+    return QSizeF(size.width() * 72.0 / dpi.width(), size.height() * 72.0 / dpi.height());
+}
+
+QSizeF Document::pageSizeFromPoints(const QSizeF &size) const
+{
+    if (!d->m_generator || d->m_generator->pagesSizeMetric() != Generator::Pixels) {
+        return size;
+    }
+
+    const QSizeF dpi = d->m_generator->dpi();
+    if (dpi.width() <= 0.0 || dpi.height() <= 0.0) {
+        return QSizeF();
+    }
+    return QSizeF(size.width() * dpi.width() / 72.0, size.height() * dpi.height() / 72.0);
+}
+
 QString Document::pageSizeString(int page) const
 {
     if (d->m_generator) {
@@ -3830,6 +3865,37 @@ bool DocumentPrivate::cancelRenderingBecauseOf(PixmapRequest *executingRequest, 
     return true;
 }
 
+void DocumentPrivate::abortRequestSoftly(PixmapRequest *request)
+{
+    if (!request || request->d->mShouldAbortRender != 0 || !request->d->mResultImage.isNull()) {
+        return;
+    }
+    // Unlike cancelRenderingBecauseOf() the pixmap on screen is kept: the page must not flash blank each time an
+    // annotation changes. The request is only told to stop, and it must stop counting as "being generated", or the
+    // refresh that follows would be thrown away as a duplicate of it and the page would keep showing the old content.
+    request->d->mShouldAbortRender = 1;
+    if (TilesManager *tm = request->d->tilesManager()) {
+        tm->setRequest(NormalizedRect(), 0, 0);
+    }
+}
+
+bool DocumentPrivate::abortExecutingRendering(int page)
+{
+    if (!m_generator || !m_generator->hasFeature(Generator::SupportsCancelling)) {
+        return false;
+    }
+    bool aborted = false;
+    m_pixmapRequestsMutex.lock();
+    for (PixmapRequest *executingRequest : std::as_const(m_executingPixmapRequests)) {
+        if (executingRequest->pageNumber() == page && executingRequest->d->mShouldAbortRender == 0 && executingRequest->d->mResultImage.isNull()) {
+            abortRequestSoftly(executingRequest);
+            aborted = true;
+        }
+    }
+    m_pixmapRequestsMutex.unlock();
+    return aborted;
+}
+
 void Document::requestPixmaps(const QList<PixmapRequest *> &requests)
 {
     requestPixmaps(requests, RemoveAllPrevious);
@@ -3922,6 +3988,11 @@ void Document::requestPixmaps(const QList<PixmapRequest *> &requests, PixmapRequ
 
                 if (shouldCancelRenderingBecauseOf(*executingRequest, *newRequest)) {
                     requestCancelled = d->cancelRenderingBecauseOf(executingRequest, newRequest);
+                } else if (newRequest->d->mForce && newRequest->observer() == executingRequest->observer() && newRequest->pageNumber() == executingRequest->pageNumber() && executingRequest->page()
+                           && executingRequest->annotationGeneration() < executingRequest->page()->annotationGeneration()) {
+                    // A forced refresh (annotations changed) must not be dropped because an identical render is already
+                    // running: that render started before the change and would put the old content back.
+                    d->abortRequestSoftly(executingRequest);
                 }
             }
 
@@ -3993,6 +4064,15 @@ void DocumentPrivate::endAnnotationChangeBatch()
     Okular::SaveInterface *iface = qobject_cast<Okular::SaveInterface *>(m_generator);
     AnnotationProxy *proxy = iface ? iface->annotationProxy() : nullptr;
     if (proxy && proxy->supports(AnnotationProxy::Modification)) {
+        QSet<int> pagesToReRender;
+        for (auto it = pendingModify.constBegin(); it != pendingModify.constEnd(); ++it) {
+            if (it.value().second && (it.key()->flags() & Annotation::ExternallyDrawn)) {
+                pagesToReRender.insert(it.value().first);
+            }
+        }
+        for (const int page : std::as_const(pagesToReRender)) {
+            abortExecutingRendering(page); // see performAddPageAnnotation()
+        }
         for (auto it = pendingModify.constBegin(); it != pendingModify.constEnd(); ++it) {
             Annotation *annotation = it.key();
             const int page = it.value().first;
@@ -6412,8 +6492,9 @@ bool Document::saveChanges(const QString &fileName, QString *errorText)
         for (const Page *page : std::as_const(d->m_pagesVector)) {
             SaveInterface::PageLayoutEntry entry;
             entry.sourceNumber = page->sourceNumber();
-            entry.width = swapped ? page->height() : page->width();
-            entry.height = swapped ? page->width() : page->height();
+            const QSizeF pageSize = pageSizeToPoints(QSizeF(swapped ? page->height() : page->width(), swapped ? page->width() : page->height()));
+            entry.width = pageSize.width();
+            entry.height = pageSize.height();
             entry.background = page->blankColor();
             entry.page = page;
             layout.append(entry);

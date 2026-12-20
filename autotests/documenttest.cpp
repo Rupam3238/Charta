@@ -33,6 +33,7 @@ private Q_SLOTS:
     void testEvaluateKeystrokeEventChange();
     void testDuplicatePage();
     void testDuplicatePages();
+    void testBlankPageSizeSurvivesSavingAndReopening();
 };
 
 // Test that we don't crash if the document is closed while a RotationJob
@@ -311,6 +312,42 @@ void DocumentTest::testDuplicatePages()
     QCOMPARE(document->pages(), originalCount + 2);
 
     delete document;
+}
+
+void DocumentTest::testBlankPageSizeSurvivesSavingAndReopening()
+{
+    Okular::SettingsCore::instance(QStringLiteral("documenttest"));
+
+    const QString source = QStringLiteral(KDESRCDIR "data/file1.pdf");
+    QMimeDatabase db;
+    const QMimeType mime = db.mimeTypeForFile(source);
+
+    Okular::Document document(nullptr);
+    QCOMPARE(document.openDocument(source, QUrl::fromLocalFile(source), mime), Okular::Document::OpenSuccess);
+    QVERIFY(document.canModifyPages());
+
+    const QSizeF requestedSize(595.276, 841.89);
+    const QSizeF internalSize = document.pageSizeFromPoints(requestedSize);
+    auto *page = new Okular::Page(0, internalSize.width(), internalSize.height(), Okular::Rotation0);
+    page->setBlank(Qt::white);
+    document.setRotation(1);
+    QVERIFY(document.insertPage(1, page));
+
+    QTemporaryFile output(QStringLiteral("%1/charta-page-size-XXXXXX.pdf").arg(QDir::tempPath()));
+    QVERIFY(output.open());
+    const QString outputPath = output.fileName();
+    output.close();
+
+    QString error;
+    QVERIFY2(document.saveChanges(outputPath, &error), qPrintable(error));
+
+    Okular::Document reopened(nullptr);
+    QCOMPARE(reopened.openDocument(outputPath, QUrl::fromLocalFile(outputPath), db.mimeTypeForFile(outputPath)), Okular::Document::OpenSuccess);
+    const QSizeF savedSize = reopened.pageSizeToPoints(QSizeF(reopened.page(1)->width(), reopened.page(1)->height()));
+    QVERIFY2(qAbs(savedSize.width() - requestedSize.width()) < 0.001,
+             qPrintable(QStringLiteral("width %1, expected %2").arg(savedSize.width()).arg(requestedSize.width())));
+    QVERIFY2(qAbs(savedSize.height() - requestedSize.height()) < 0.001,
+             qPrintable(QStringLiteral("height %1, expected %2").arg(savedSize.height()).arg(requestedSize.height())));
 }
 
 QTEST_MAIN(DocumentTest)

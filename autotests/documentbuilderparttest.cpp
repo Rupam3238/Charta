@@ -26,6 +26,7 @@
 #include "../part/documentbuilder.h"
 #include "../part/documentbuildermodel.h"
 #include "../part/imagepagesettingsdialog.h"
+#include "../part/newpagedialog.h"
 #include "../part/pagerangeinputdialog.h"
 #include "../part/part.h"
 #include "../settings.h"
@@ -48,6 +49,9 @@ private Q_SLOTS:
     void backOnAnEmptyBuilderAsksTheShellToCloseTheTab();
     void backOnASeededBuilderOnlyLeavesThePage();
     void closingTheDocumentResetsTheBuilder();
+
+    void newPageDialogPreservesReferencePrecision();
+    void createPdfOffersStandardPagePresets();
 
     // Phase 4: the two dialogs that back up "Add pages from PDF…" and "Image Page Setup…".
     void imagePageSetupDialogRoundTripsItsSettings();
@@ -263,6 +267,32 @@ void DocumentBuilderPartTest::closingTheDocumentResetsTheBuilder()
 
     QVERIFY(!part->isDocumentBuilderVisible());
     QCOMPARE(part->documentBuilderPageCount(), 0);
+}
+
+void DocumentBuilderPartTest::newPageDialogPreservesReferencePrecision()
+{
+    Okular::NewPageDialog dialog(nullptr, QSizeF(595.276, 841.89));
+    auto *preset = dialog.findChild<QComboBox *>(QStringLiteral("newPagePresetCombo"));
+    QVERIFY(preset != nullptr);
+    QCOMPARE(preset->currentText(), QStringLiteral("Same as the current page"));
+
+    const Okular::NewPageDialog::NewPageData data = dialog.data();
+    QVERIFY(qAbs(data.width - 595.276) < 0.001);
+    QVERIFY(qAbs(data.height - 841.89) < 0.001);
+}
+
+void DocumentBuilderPartTest::createPdfOffersStandardPagePresets()
+{
+    Okular::NewPageDialog dialog(nullptr, QSizeF(), Okular::NewPageDialog::InsertAfter, Okular::NewPageDialog::CreateDocument);
+    auto *preset = dialog.findChild<QComboBox *>(QStringLiteral("newPagePresetCombo"));
+    QVERIFY(preset != nullptr);
+    QCOMPARE(preset->count(), 6);
+    QCOMPARE(preset->itemText(0), QStringLiteral("A4 (210 × 297 mm)"));
+    QCOMPARE(preset->itemText(1), QStringLiteral("A3 (297 × 420 mm)"));
+    QCOMPARE(preset->itemText(2), QStringLiteral("A5 (148 × 210 mm)"));
+    QCOMPARE(preset->itemText(3), QStringLiteral("Letter (8.5 × 11 in)"));
+    QCOMPARE(preset->itemText(4), QStringLiteral("Legal (8.5 × 14 in)"));
+    QCOMPARE(preset->itemText(5), QStringLiteral("Custom"));
 }
 
 void DocumentBuilderPartTest::imagePageSetupDialogRoundTripsItsSettings()

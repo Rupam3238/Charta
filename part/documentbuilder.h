@@ -24,6 +24,7 @@
 #include <QSet>
 #include <QSize>
 #include <QStyledItemDelegate>
+#include <QThreadPool>
 #include <QUuid>
 #include <QWidget>
 
@@ -241,7 +242,7 @@ public:
     /// goes away (Part::closeUrl).
     void reset();
 
-    /// True while a synchronous export is writing. The toolbar and the grid are locked then.
+    /// True while an export is writing. The toolbar and the grid are locked then.
     bool isExporting() const;
 
     /// The file dialog filter for image import, built from the formats the installed Qt image plugins
@@ -316,6 +317,7 @@ private:
     QAction *m_exportSelectedAction = nullptr;
     KMessageWidget *m_messageWidget = nullptr;
     QPointer<QProgressDialog> m_exportProgress;
+    QThreadPool m_exportPool;
     bool m_exporting = false;
     bool m_seeded = false;
     QString m_baseName;

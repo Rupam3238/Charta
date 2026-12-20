@@ -49,9 +49,9 @@ if(Poppler_Qt6_FOUND)
             LINK_LIBRARIES Qt6::Widgets Qt6::Test chartacore okularpart
         )
 
-        ecm_add_test(documentbuilderparttest.cpp
+        ecm_add_test(documentbuilderparttest.cpp ../part/newpagedialog.cpp
             TEST_NAME "documentbuilderparttest"
-            LINK_LIBRARIES Qt6::Widgets Qt6::Test chartacore okularpart
+            LINK_LIBRARIES Qt6::Widgets Qt6::Test chartacore okularpart KF6::ConfigCore KF6::I18n
         )
     endif()
 

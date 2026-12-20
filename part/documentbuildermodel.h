@@ -23,6 +23,7 @@
 #include <QRectF>
 #include <QSizeF>
 #include <QString>
+#include <QThreadPool>
 #include <QUuid>
 #include <QVariant>
 
@@ -168,6 +169,7 @@ private:
     void releaseUnusedSources();
     void wireSource(BuilderSource *source);
     void ensureThumbnail(int row);
+    void completeImageThumbnail(const QUuid &id, const QUuid &requestId, const QImage &image);
     QSize thumbnailLogicalSize(const BuilderEntry &entry) const;
     QString captionFor(const BuilderEntry &entry) const;
     int insertPdfEntries(const QString &canonicalPath, const QList<int> &pages, BuilderSource *source);
@@ -181,6 +183,8 @@ private:
     QHash<QString, BuilderSource *> m_sources;
     mutable QHash<QUuid, QImage> m_imageThumbnails;
     mutable QList<QUuid> m_imageThumbnailOrder; ///< insertion order, oldest first, for the LRU cap
+    QHash<QUuid, QUuid> m_pendingImageThumbnails;
+    QThreadPool m_imageThumbnailPool;
     int m_thumbnailWidth = 150;
 };
 

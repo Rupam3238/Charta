@@ -10,7 +10,9 @@
 #include <QImageIOHandler>
 #include <QImageReader>
 #include <QMimeData>
+#include <QMetaObject>
 #include <QPainter>
+#include <QRunnable>
 #include <QSet>
 
 #include <utility>
@@ -45,10 +47,12 @@ QString canonicalPathFor(const QString &path)
 DocumentBuilderModel::DocumentBuilderModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    m_imageThumbnailPool.setMaxThreadCount(2);
 }
 
 DocumentBuilderModel::~DocumentBuilderModel()
 {
+    m_imageThumbnailPool.waitForDone();
     qDeleteAll(m_sources);
     m_sources.clear();
 }
@@ -475,64 +479,57 @@ void DocumentBuilderModel::ensureThumbnail(int row)
     const BuilderEntry &entry = m_entries.at(row);
 
     if (entry.kind == BuilderKind::Image) {
-        if (m_imageThumbnails.contains(entry.id)) {
+        if (m_imageThumbnails.contains(entry.id) || m_pendingImageThumbnails.contains(entry.id)) {
             return;
         }
 
-        // The card shows the whole *page*, not the raw bitmap: that is what makes the aspect honest
-        // and shows the fit mode and margins (4.5). The bitmap is read scaled (4.3).
-        const QSize pixelSize = imageDisplaySize(entry.sourcePath);
-        if (!pixelSize.isValid() || pixelSize.width() <= 0 || pixelSize.height() <= 0) {
-            return;
-        }
-
-        const QSize logical = thumbnailLogicalSize(entry);
+        const BuilderEntry entryCopy = entry;
+        const QSize logical = thumbnailLogicalSize(entryCopy);
         const qreal dpr = qApp ? qApp->devicePixelRatio() : 1.0;
-        const QSize device(qMax(1, qRound(logical.width() * dpr)), qMax(1, qRound(logical.height() * dpr)));
-        const qreal pageWidth = (entry.pageSize.isValid() && entry.pageSize.width() > 0.0) ? entry.pageSize.width() : 595.0;
-        const qreal scale = logical.width() / pageWidth; // device-independent pixels per point
+        const QUuid requestId = QUuid::createUuid();
+        m_pendingImageThumbnails.insert(entry.id, requestId);
+        m_imageThumbnailPool.start(QRunnable::create([this, entryCopy, logical, dpr, requestId] {
+            const QSize pixelSize = imageDisplaySize(entryCopy.sourcePath);
+            QImage canvas;
+            if (pixelSize.isValid() && pixelSize.width() > 0 && pixelSize.height() > 0) {
+                const QSize device(qMax(1, qRound(logical.width() * dpr)), qMax(1, qRound(logical.height() * dpr)));
+                const qreal pageWidth = (entryCopy.pageSize.isValid() && entryCopy.pageSize.width() > 0.0) ? entryCopy.pageSize.width() : 595.0;
+                const qreal scale = logical.width() / pageWidth;
 
-        DocumentBuilderExport::Page page;
-        page.kind = BuilderKind::Image;
-        page.sourcePath = entry.sourcePath;
-        page.sourcePage = -1;
-        page.pageSize = entry.pageSize;
-        page.background = entry.background;
-        page.fit = entry.fit;
-        page.margin = entry.margin;
-        page.dpi = entry.dpi;
+                DocumentBuilderExport::Page page;
+                page.kind = BuilderKind::Image;
+                page.sourcePath = entryCopy.sourcePath;
+                page.pageSize = entryCopy.pageSize;
+                page.background = entryCopy.background;
+                page.fit = entryCopy.fit;
+                page.margin = entryCopy.margin;
+                page.dpi = entryCopy.dpi;
 
-        const QRectF content = DocumentBuilderExport::contentRectForImage(page, pixelSize);
-        QRectF target(content.x() * scale, content.y() * scale, content.width() * scale, content.height() * scale);
-        target = target.intersected(QRectF(0.0, 0.0, logical.width(), logical.height()));
+                const QRectF content = DocumentBuilderExport::contentRectForImage(page, pixelSize);
+                QRectF target(content.x() * scale, content.y() * scale, content.width() * scale, content.height() * scale);
+                target = target.intersected(QRectF(0.0, 0.0, logical.width(), logical.height()));
 
-        QImage canvas(device, QImage::Format_ARGB32_Premultiplied);
-        canvas.setDevicePixelRatio(dpr);
-        canvas.fill(entry.background);
+                canvas = QImage(device, QImage::Format_ARGB32_Premultiplied);
+                canvas.setDevicePixelRatio(dpr);
+                canvas.fill(entryCopy.background);
 
-        QImageReader reader(entry.sourcePath);
-        reader.setAutoTransform(true);
-        const QSize readSize(qMax(1, qRound(target.width() * dpr)), qMax(1, qRound(target.height() * dpr)));
-        // The scaled size is applied to the stored pixels, before the EXIF orientation is applied.
-        reader.setScaledSize(transformationSwapsAxes(reader.transformation()) ? readSize.transposed() : readSize);
-        const QImage image = reader.read();
-        if (!image.isNull()) {
-            QPainter painter(&canvas);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.drawImage(target, image, QRectF(image.rect()));
-            painter.end();
-        }
+                QImageReader reader(entryCopy.sourcePath);
+                reader.setAutoTransform(true);
+                const QSize readSize(qMax(1, qRound(target.width() * dpr)), qMax(1, qRound(target.height() * dpr)));
+                // The scaled size is applied to stored pixels before EXIF orientation is applied.
+                reader.setScaledSize(transformationSwapsAxes(reader.transformation()) ? readSize.transposed() : readSize);
+                const QImage image = reader.read();
+                if (!image.isNull()) {
+                    QPainter painter(&canvas);
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    painter.drawImage(target, image, QRectF(image.rect()));
+                }
+            }
 
-        m_imageThumbnails.insert(entry.id, canvas);
-        if (!m_imageThumbnailOrder.contains(entry.id)) {
-            m_imageThumbnailOrder.append(entry.id);
-        }
-        // Same cap as the per-source page cache, so a builder full of images cannot grow without end.
-        while (m_imageThumbnailOrder.size() > kImageThumbnailCacheCap) {
-            const QUuid oldest = m_imageThumbnailOrder.takeFirst();
-            m_imageThumbnails.remove(oldest);
-        }
-        Q_EMIT dataChanged(index(row), index(row), {ThumbnailRole});
+            QMetaObject::invokeMethod(this, [this, id = entryCopy.id, requestId, canvas] {
+                completeImageThumbnail(id, requestId, canvas);
+            }, Qt::QueuedConnection);
+        }));
         return;
     }
 
@@ -543,6 +540,30 @@ void DocumentBuilderModel::ensureThumbnail(int row)
     // One card at a time here: this is the on-demand path taken while painting a row. The bulk
     // path (DocumentBuilderView::fillThumbnails) requests whole batches.
     requestThumbnails(QList<int>() << row, false);
+}
+
+void DocumentBuilderModel::completeImageThumbnail(const QUuid &id, const QUuid &requestId, const QImage &image)
+{
+    if (m_pendingImageThumbnails.value(id) != requestId) {
+        return;
+    }
+    m_pendingImageThumbnails.remove(id);
+
+    const int row = rowForId(id);
+    if (row < 0) {
+        return;
+    }
+    if (!image.isNull()) {
+        m_imageThumbnails.insert(id, image);
+        if (!m_imageThumbnailOrder.contains(id)) {
+            m_imageThumbnailOrder.append(id);
+        }
+        while (m_imageThumbnailOrder.size() > kImageThumbnailCacheCap) {
+            const QUuid oldest = m_imageThumbnailOrder.takeFirst();
+            m_imageThumbnails.remove(oldest);
+        }
+    }
+    Q_EMIT dataChanged(index(row), index(row), {ThumbnailRole});
 }
 
 bool DocumentBuilderModel::hasThumbnail(int row) const
@@ -565,7 +586,7 @@ bool DocumentBuilderModel::needsThumbnailRequest(int row) const
     }
     const BuilderEntry &entry = m_entries.at(row);
     if (entry.kind == BuilderKind::Image) {
-        return !m_imageThumbnails.contains(entry.id);
+        return !m_imageThumbnails.contains(entry.id) && !m_pendingImageThumbnails.contains(entry.id);
     }
     const BuilderSource *source = m_sources.value(entry.sourcePath, nullptr);
     if (!source || !source->isValid()) {
@@ -581,7 +602,7 @@ bool DocumentBuilderModel::isThumbnailPending(int row) const
     }
     const BuilderEntry &entry = m_entries.at(row);
     if (entry.kind == BuilderKind::Image) {
-        return false; // image previews are produced synchronously in ensureThumbnail()
+        return m_pendingImageThumbnails.contains(entry.id);
     }
     const BuilderSource *source = m_sources.value(entry.sourcePath, nullptr);
     return source && source->isValid() && source->isThumbnailPending(entry.sourcePage);
@@ -645,6 +666,7 @@ bool DocumentBuilderModel::removeRows(int row, int count, const QModelIndex &par
     for (const BuilderEntry &entry : gone) {
         m_imageThumbnails.remove(entry.id);
         m_imageThumbnailOrder.removeAll(entry.id);
+        m_pendingImageThumbnails.remove(entry.id);
     }
     releaseUnusedSources();
 
@@ -865,6 +887,7 @@ void DocumentBuilderModel::clear()
     m_entries.clear();
     m_imageThumbnails.clear();
     m_imageThumbnailOrder.clear();
+    m_pendingImageThumbnails.clear();
     endResetModel();
     releaseUnusedSources();
     Q_EMIT countsChanged();
@@ -902,6 +925,7 @@ int DocumentBuilderModel::setImageSettings(const QList<QUuid> &ids, const ImageP
         // The thumbnail shows the whole page, so it has to be rendered again for the new aspect.
         m_imageThumbnails.remove(entry.id);
         m_imageThumbnailOrder.removeAll(entry.id);
+        m_pendingImageThumbnails.remove(entry.id);
         Q_EMIT dataChanged(index(row), index(row), {PageSizeRole, ThumbnailRole});
         ++changed;
     }
@@ -961,6 +985,7 @@ void DocumentBuilderModel::setThumbnailWidth(int width)
     // Dropping the caches makes the next data(ThumbnailRole) request a fresh render at the new size.
     m_imageThumbnails.clear();
     m_imageThumbnailOrder.clear();
+    m_pendingImageThumbnails.clear();
     for (BuilderSource *source : std::as_const(m_sources)) {
         source->clearCache();
     }
