@@ -11,6 +11,7 @@
 #include "annots.h"
 
 // qt/kde includes
+#include <core/latencylog.h>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -166,14 +167,14 @@ int PopplerAnnotationProxy::annotationIndex(int page, const Okular::Annotation *
         return -1;
     }
 
-    QMutexLocker ml(mutex);
+    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation annotationIndex");
     std::unique_ptr<Poppler::Page> popplerPage = ppl_doc->page(page);
     return popplerPage ? popplerPage->annotationIndex(nativeAnnotation) : -1;
 }
 
 int PopplerAnnotationProxy::annotationCount(int page) const
 {
-    QMutexLocker ml(mutex);
+    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation annotationCount");
     std::unique_ptr<Poppler::Page> popplerPage = ppl_doc->page(page);
     return popplerPage ? popplerPage->annotationCount() : 0;
 }
@@ -189,7 +190,7 @@ bool PopplerAnnotationProxy::moveAnnotationToIndex(int page, Okular::Annotation 
         return false;
     }
 
-    QMutexLocker ml(mutex);
+    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation moveAnnotationToIndex");
     std::unique_ptr<Poppler::Page> popplerPage = ppl_doc->page(page);
     return popplerPage && popplerPage->moveAnnotation(nativeAnnotation, index);
 }
@@ -997,7 +998,7 @@ Poppler::Annotation *createPopplerAnnotationFromOkularAnnotation(const Okular::A
 
 void PopplerAnnotationProxy::notifyAddition(Okular::Annotation *okl_ann, int page)
 {
-    QMutexLocker ml(mutex);
+    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyAddition");
 
     std::unique_ptr<Poppler::Page> ppl_page = ppl_doc->page(page);
 
@@ -1057,13 +1058,13 @@ void PopplerAnnotationProxy::notifyModification(const Okular::Annotation *okl_an
         // duration of a page render (which the first step just triggered), so
         // locking here would block the GUI thread on every mouse move.
         if (!(ppl_ann->flags() & Poppler::Annotation::Hidden)) {
-            QMutexLocker ml(mutex);
+            const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyModification");
             ppl_ann->setFlags(Poppler::Annotation::Hidden);
         }
         return;
     }
 
-    QMutexLocker ml(mutex);
+    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyModification");
 
     // Changing the boundary of a stamp makes Poppler drop its appearance stream, and
     // the stamp is then rebuilt from the image file.  If that file vanished (cache
@@ -1195,7 +1196,7 @@ void PopplerAnnotationProxy::notifyRemoval(Okular::Annotation *okl_ann, int page
         return;
     }
 
-    QMutexLocker ml(mutex);
+    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyRemoval");
 
     std::unique_ptr<Poppler::Page> ppl_page = ppl_doc->page(page);
     annotationsOnOpenHash->remove(okl_ann);

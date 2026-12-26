@@ -62,6 +62,7 @@
 #include <core/action.h>
 #include <core/annotations.h>
 #include <core/fileprinter.h>
+#include <core/latencylog.h>
 #include <core/movie.h>
 #include <core/page.h>
 #include <core/pagetransition.h>
@@ -1632,10 +1633,10 @@ QImage PDFGenerator::image(Okular::PixmapRequest *request)
     bool genObjectRects = !rectsGenerated.at(page->sourceNumber());
 
     // 0. LOCK [waits for the thread end]
-    userMutex()->lock();
+    Okular::LatencyLog::lock(userMutex(), QStringLiteral("render page %1 %2x%3").arg(page->number()).arg(request->width()).arg(request->height()));
 
     if (request->shouldAbortRender()) {
-        userMutex()->unlock();
+        Okular::LatencyLog::unlock(userMutex());
         return QImage();
     }
 
@@ -1694,7 +1695,7 @@ QImage PDFGenerator::image(Okular::PixmapRequest *request)
     }
 
     // 3. UNLOCK [re-enables shared access]
-    userMutex()->unlock();
+    Okular::LatencyLog::unlock(userMutex());
 
     return img;
 }
@@ -1787,9 +1788,9 @@ Okular::TextPage *PDFGenerator::textPage(Okular::TextRequest *request)
     // build a TextList...
     std::vector<std::unique_ptr<Poppler::TextBox>> textList;
     double pageWidth, pageHeight;
-    userMutex()->lock();
+    Okular::LatencyLog::lock(userMutex(), QStringLiteral("text extraction page %1").arg(page->number()));
     if (request->shouldAbortExtraction()) {
-        userMutex()->unlock();
+        Okular::LatencyLog::unlock(userMutex());
         return nullptr;
     }
     std::unique_ptr<Poppler::Page> pp = pdfdoc->page(page->sourceNumber());
@@ -1803,7 +1804,7 @@ Okular::TextPage *PDFGenerator::textPage(Okular::TextRequest *request)
         pageWidth = defaultPageWidth;
         pageHeight = defaultPageHeight;
     }
-    userMutex()->unlock();
+    Okular::LatencyLog::unlock(userMutex());
 
     if (textList.empty() && request->shouldAbortExtraction()) {
         return nullptr;
@@ -2448,7 +2449,8 @@ bool PDFGenerator::save(const QString &fileName, SaveOptions options, QString *e
         pdfConv->setPDFOptions(pdfConv->pdfOptions() | Poppler::PDFConverter::WithChanges);
     }
 
-    QMutexLocker locker(userMutex());
+    const Okular::LatencyLog::Scope latencyScope("write PDF to disk");
+    Okular::LatencyLog::MutexLocker locker(userMutex(), "save");
 
     QHashIterator<Okular::Annotation *, Poppler::Annotation *> it(annotationsOnOpenHash);
     while (it.hasNext()) {

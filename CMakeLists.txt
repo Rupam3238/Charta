@@ -448,6 +448,7 @@ set(chartacore_SRCS
    core/movie.cpp
    core/observer.cpp
    core/debug.cpp
+   core/latencylog.cpp
    core/page.cpp
    core/pagecontroller.cpp
    core/pagesize.cpp

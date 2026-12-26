@@ -26,6 +26,7 @@
 #include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QScopeGuard>
 #include <QFrame>
 #include <QGestureEvent>
 #include <QHBoxLayout>
@@ -98,6 +99,7 @@
 #include "core/document_p.h"
 #include "core/form.h"
 #include "core/generator.h"
+#include "core/latencylog.h"
 #include "core/misc.h"
 #include "core/movie.h"
 #include "core/page.h"
@@ -401,6 +403,8 @@ PageView::PageView(QWidget *parent, Okular::Document *document)
     // create and initialize private storage structure
     d = new PageViewPrivate(this);
     d->document = document;
+    // fast pen strokes / erasing must not restart a full page render for every stroke
+    document->setAnnotationRefreshThrottle(150);
     d->mouseMode = Okular::Settings::mouseMode();
     d->mouseAnnotation = new MouseAnnotation(this, document);
     connect(d->mouseAnnotation, &MouseAnnotation::selectionChanged, this, [this] {
@@ -1864,6 +1868,7 @@ void PageView::notifyPageAnnotationsChanged(int pageNumber, quint64 revision)
 
 void PageView::notifyPagePixmapChanged(int pageNumber, quint64 revision)
 {
+    Okular::LatencyLog::pageImageDelivered(pageNumber, revision);
     notifyPageChanged(pageNumber, DocumentObserver::Pixmap);
     d->annotator->pendingFreehandPixmapChanged(pageNumber, revision);
 }
@@ -2156,6 +2161,9 @@ bool PageView::nativeGestureEvent(QNativeGestureEvent *event)
 
 void PageView::paintEvent(QPaintEvent *pe)
 {
+    QElapsedTimer paintTimer;
+    paintTimer.start();
+    const auto logPaint = qScopeGuard([&paintTimer] { Okular::LatencyLog::painted(paintTimer.elapsed()); });
     const QPoint areaPos = contentAreaPosition();
     // create the rect into contents from the clipped screen rect
     QRect viewportRect = viewport()->rect();

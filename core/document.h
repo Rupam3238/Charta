@@ -563,6 +563,11 @@ public:
     Q_DECLARE_FLAGS(PixmapRequestFlags, PixmapRequestFlag)
 
     /**
+     * Whether a render of @p page for @p observer is queued or running.
+     */
+    bool hasPendingPixmapRequest(const DocumentObserver *observer, int page) const;
+
+    /**
      * Sends @p requests for pixmap generation.
      *
      * The same as requestPixmaps( requests, RemoveAllPrevious );
@@ -738,6 +743,12 @@ public:
      */
     void resizeAnnotationFramesLive(const QList<AnnotationFrameResizeItem> &items);
     void commitAnnotationFrameResize(const QList<AnnotationFrameResizeItem> &items);
+
+    /**
+     * Limits how often adding or removing annotations re-renders a page. With @p milliseconds > 0 a page is re-rendered at most
+     * once per interval while annotations change quickly (freehand drawing, erasing); 0 (the default) refreshes immediately.
+     */
+    void setAnnotationRefreshThrottle(int milliseconds);
 
     /** Temporarily suppress automatic viewport repositioning during annotation interaction. */
     void beginAnnotationViewportMovementBlock();

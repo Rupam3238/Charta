@@ -15,6 +15,8 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QPointingDevice>
+#include <QTabletEvent>
 #include <QWidget>
 
 #include <KActionCollection>
@@ -65,6 +67,7 @@ private Q_SLOTS:
 
     void testAnnotationToolBar();
     void testAnnotationToolBar_data();
+    void testCompactToolbarTabletClick();
     void testSelectionToolMenu();
     void testMomentaryToolSwitching();
     void testAnnotationToolBarActionsEnabledState();
@@ -369,6 +372,82 @@ void AnnotationToolBarTest::testSelectionToolMenu()
 
     annotationOnlySelect->trigger();
     QVERIFY(annotationOnlySelect->isChecked());
+}
+
+void AnnotationToolBarTest::testCompactToolbarTabletClick()
+{
+    const QStringList paths = {QStringLiteral(KDESRCDIR "data/file1.pdf")};
+    const QString serializedOptions = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+    QCOMPARE(Okular::main(paths, serializedOptions), Okular::Success);
+
+    Shell *shell = findShell();
+    QVERIFY(shell);
+    if (qgetenv("KDECI_CANNOT_CREATE_WINDOWS") == "1") {
+        QSKIP("KDE CI can't create windows on this platform, skipping some gui tests");
+    }
+    QVERIFY(QTest::qWaitForWindowExposed(shell));
+
+    auto *part = dynamic_cast<Okular::Part *>(shell->m_tabs.constFirst().part);
+    QVERIFY(part);
+    PageView *view = pageView(part);
+    QVERIFY(view);
+
+    auto *drawingToolBar = view->findChild<QToolBar *>(QStringLiteral("drawingToolBar"));
+    QVERIFY(drawingToolBar);
+    auto *compactView = view->findChild<QWidget *>(QStringLiteral("drawingToolBarCompactView"));
+    auto *compactModeButton = view->findChild<QToolButton *>(QStringLiteral("drawingToolBarCompactModeToggle"));
+    QVERIFY(compactView);
+    QVERIFY(compactModeButton);
+
+    QAction *compactMode = drawingToolBar->actions().constLast();
+    QVERIFY(compactMode);
+    compactMode->setChecked(true);
+    QTRY_VERIFY(compactView->isVisible());
+
+    QPointingDevice pointingDevice(QStringLiteral("test stylus"),
+                                   42,
+                                   QInputDevice::DeviceType::Stylus,
+                                   QPointingDevice::PointerType::Pen,
+                                   QInputDevice::Capability::All,
+                                   3,
+                                   3);
+    const auto tabletClick = [&pointingDevice](QToolButton *button) {
+        const QPointF localPosition(button->rect().center());
+        const QPointF globalPosition(button->mapToGlobal(button->rect().center()));
+        QTabletEvent press(QEvent::TabletPress,
+                           &pointingDevice,
+                           localPosition,
+                           globalPosition,
+                           1.0,
+                           0,
+                           0,
+                           1.0,
+                           1.0,
+                           0,
+                           Qt::NoModifier,
+                           Qt::LeftButton,
+                           Qt::LeftButton);
+        QApplication::sendEvent(button, &press);
+        QVERIFY(button->isDown());
+        QTabletEvent release(QEvent::TabletRelease,
+                             &pointingDevice,
+                             localPosition,
+                             globalPosition,
+                             0.0,
+                             0,
+                             0,
+                             1.0,
+                             1.0,
+                             0,
+                             Qt::NoModifier,
+                             Qt::LeftButton,
+                             Qt::NoButton);
+        QApplication::sendEvent(button, &release);
+    };
+
+    tabletClick(compactModeButton);
+    QTRY_VERIFY(!compactMode->isChecked());
+    QTRY_VERIFY(!compactView->isVisible());
 }
 
 void AnnotationToolBarTest::testMomentaryToolSwitching()

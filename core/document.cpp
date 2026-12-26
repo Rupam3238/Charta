@@ -76,6 +76,7 @@
 #include "generator_p.h"
 #include "interfaces/configinterface.h"
 #include "interfaces/guiinterface.h"
+#include "latencylog.h"
 #include "interfaces/printinterface.h"
 #include "interfaces/saveinterface.h"
 #include "misc.h"
@@ -347,6 +348,7 @@ qulonglong DocumentPrivate::calculateMemoryToFree()
 
 void DocumentPrivate::cleanupPixmapMemory()
 {
+    const Okular::LatencyLog::Scope latencyScope("cleanupPixmapMemory", 20);
     cleanupPixmapMemory(calculateMemoryToFree());
 }
 
@@ -1300,9 +1302,35 @@ void DocumentPrivate::refreshAnnotationPixmaps(int page)
     // deferring refreshes when immediate feedback is expected (e.g., in tests).
     if (m_annotationPixmapRefreshBatchDepth > 0 && m_annotationPixmapRefreshBatchDepth < 1000) {
         m_annotationPagesPendingPixmapRefresh.insert(page);
-    } else {
-        refreshPixmaps(page);
+        return;
     }
+
+    if (m_annotationRefreshThrottleMs <= 0) {
+        refreshPixmaps(page);
+        return;
+    }
+
+    if (!m_annotationRefreshClock.isValid()) {
+        m_annotationRefreshClock.start();
+    }
+    const qint64 now = m_annotationRefreshClock.elapsed();
+    if (m_deferredAnnotationRefreshPages.contains(page)) {
+        return; // a trailing refresh is already scheduled and will pick up this change too
+    }
+    const qint64 last = m_lastAnnotationRefreshMs.value(page, -m_annotationRefreshThrottleMs - 1);
+    const qint64 wait = m_annotationRefreshThrottleMs - (now - last);
+    if (wait <= 0) {
+        m_lastAnnotationRefreshMs.insert(page, now);
+        refreshPixmaps(page);
+        return;
+    }
+
+    m_deferredAnnotationRefreshPages.insert(page);
+    QTimer::singleShot(static_cast<int>(wait), m_parent, [this, page] {
+        m_deferredAnnotationRefreshPages.remove(page);
+        m_lastAnnotationRefreshMs.insert(page, m_annotationRefreshClock.elapsed());
+        refreshPixmaps(page);
+    });
 }
 
 void DocumentPrivate::performSetAnnotationContents(const QString &newContents, Annotation *annot, int pageNumber)
@@ -1406,6 +1434,7 @@ void DocumentPrivate::recalculateForms()
 
 void DocumentPrivate::saveDocumentInfo() const
 {
+    const Okular::LatencyLog::Scope latencyScope("saveDocumentInfo", 20);
     if (m_xmlFileName.isEmpty()) {
         return;
     }
@@ -1500,6 +1529,12 @@ void DocumentPrivate::slotTimedMemoryCheck()
     if (SettingsCore::memoryLevel() != SettingsCore::EnumMemoryLevel::Low && m_allocatedPixmapsTotalMemory > 1024 * 1024) {
         cleanupPixmapMemory();
     }
+}
+
+static QString observerName(DocumentObserver *observer)
+{
+    const auto *object = dynamic_cast<QObject *>(observer);
+    return object ? QString::fromLatin1(object->metaObject()->className()) : QStringLiteral("observer");
 }
 
 void DocumentPrivate::sendGeneratorPixmapRequest()
@@ -1679,6 +1714,16 @@ void DocumentPrivate::sendGeneratorPixmapRequest()
         // we can not really know if the generator can do async requests
         m_executingPixmapRequests.push_back(request);
         m_pixmapRequestsMutex.unlock();
+        LatencyLog::write("RENDER-START",
+                          QStringLiteral("page %1 %2x%3 for %4 preload=%5 forced=%6 tile=%7 revision=%8")
+                              .arg(request->pageNumber())
+                              .arg(request->width())
+                              .arg(request->height())
+                              .arg(observerName(request->observer()))
+                              .arg(request->preload())
+                              .arg(request->d->mForce)
+                              .arg(request->isTile())
+                              .arg(request->annotationGeneration()));
         if (request->page()->isBlank()) {
             // pages added by the user are not backed by the generator
             generateBlankPagePixmap(request);
@@ -3887,13 +3932,27 @@ bool DocumentPrivate::abortExecutingRendering(int page)
     bool aborted = false;
     m_pixmapRequestsMutex.lock();
     for (PixmapRequest *executingRequest : std::as_const(m_executingPixmapRequests)) {
-        if (executingRequest->pageNumber() == page && executingRequest->d->mShouldAbortRender == 0 && executingRequest->d->mResultImage.isNull()) {
+        if (executingRequest->d->mShouldAbortRender != 0 || !executingRequest->d->mResultImage.isNull()) {
+            continue;
+        }
+        // A render of this page is out of date. A preload (of any page) is only done ahead of time, yet it holds the
+        // generator lock all the same; it can be dropped and will be asked for again when needed.
+        const bool samePage = executingRequest->pageNumber() == page;
+        if (samePage || executingRequest->preload()) {
+            LatencyLog::write("RENDER-ABORT", QStringLiteral("page %1 preload=%2, to free the PDF lock for an edit on page %3").arg(executingRequest->pageNumber()).arg(executingRequest->preload()).arg(page));
             abortRequestSoftly(executingRequest);
-            aborted = true;
+            aborted = aborted || samePage; // the caller redraws this page when its render was aborted
         }
     }
     m_pixmapRequestsMutex.unlock();
     return aborted;
+}
+
+bool Document::hasPendingPixmapRequest(const DocumentObserver *observer, int page) const
+{
+    const auto matches = [observer, page](const PixmapRequest *request) { return request->observer() == observer && request->pageNumber() == page && !request->shouldAbortRender(); };
+    QMutexLocker locker(&d->m_pixmapRequestsMutex);
+    return std::ranges::any_of(d->m_pixmapRequestsStack, matches) || std::ranges::any_of(d->m_executingPixmapRequests, matches);
 }
 
 void Document::requestPixmaps(const QList<PixmapRequest *> &requests)
@@ -4133,6 +4192,7 @@ void Document::recalculateForms()
 
 void Document::addPageAnnotation(int page, Annotation *annotation)
 {
+    const Okular::LatencyLog::Scope latencyScope("addPageAnnotation", 20);
     // Transform annotation's base boundary rectangle into unrotated coordinates
     Page *p = d->m_pagesVector.value(page, nullptr);
     if (!p || !annotation) {
@@ -4469,6 +4529,7 @@ void Document::prepareToModifyAnnotationProperties(Annotation *annotation)
 
 void Document::modifyPageAnnotationProperties(int page, Annotation *annotation)
 {
+    const Okular::LatencyLog::Scope latencyScope("modifyAnnotation", 20);
     Q_ASSERT(!d->m_prevPropsOfAnnotBeingModified.isNull());
     if (d->m_prevPropsOfAnnotBeingModified.isNull()) {
         qCCritical(OkularCoreDebug) << "Error: Document::prepareToModifyAnnotationProperties must be called before Annotation is modified";
@@ -4708,6 +4769,11 @@ void Document::commitAnnotationFrameResize(const QList<AnnotationFrameResizeItem
     d->endAnnotationPixmapRefreshBatch();
 }
 
+void Document::setAnnotationRefreshThrottle(int milliseconds)
+{
+    d->m_annotationRefreshThrottleMs = qMax(0, milliseconds);
+}
+
 void Document::beginAnnotationViewportMovementBlock()
 {
     d->beginAnnotationViewportMovementBlock();
@@ -4778,12 +4844,14 @@ bool Document::canRemovePageAnnotation(const Annotation *annotation) const
 
 void Document::removePageAnnotation(int page, Annotation *annotation)
 {
+    const Okular::LatencyLog::Scope latencyScope("removePageAnnotations", 20);
     QUndoCommand *uc = new RemoveAnnotationCommand(this->d, annotation, page);
     d->m_undoStack->push(uc);
 }
 
 void Document::removePageAnnotations(int page, const QList<Annotation *> &annotations)
 {
+    const Okular::LatencyLog::Scope latencyScope("removePageAnnotations", 20);
     d->beginAnnotationPixmapRefreshBatch();
     d->beginAnnotationChangeBatch();
     d->m_undoStack->beginMacro(i18nc("remove a collection of annotations from the page", "remove annotations"));
@@ -5172,6 +5240,7 @@ void Document::cancelSearch()
 
 void Document::undo()
 {
+    const Okular::LatencyLog::Scope latencyScope("undo", 20);
     // An undo step can be a macro with hundreds of children (e.g. moving a big selection). Without batching, every
     // child notifies the observers and restarts a page render, and every following child then blocks on the
     // generator mutex held by that render.
@@ -5185,6 +5254,7 @@ void Document::undo()
 
 void Document::redo()
 {
+    const Okular::LatencyLog::Scope latencyScope("redo", 20);
     d->beginAnnotationPixmapRefreshBatch();
     d->beginAnnotationChangeBatch();
     d->m_undoStack->redo();
@@ -6216,6 +6286,7 @@ bool Document::canSwapBackingFile() const
 
 bool Document::swapBackingFile(const QString &newFileName, const QUrl &url)
 {
+    const Okular::LatencyLog::Scope latencyScope("swapBackingFile", 20);
     if (!d->m_generator) {
         return false;
     }
@@ -6895,6 +6966,8 @@ void DocumentPrivate::requestDone(PixmapRequest *req)
         qCDebug(OkularCoreDebug) << "requestDone with generator not in READY state.";
     }
 #endif
+
+    LatencyLog::write("RENDER-END", QStringLiteral("page %1 for %2 revision=%3 aborted=%4").arg(req->pageNumber()).arg(observerName(req->observer())).arg(req->annotationGeneration()).arg(req->shouldAbortRender()));
 
     if (!req->shouldAbortRender()) {
         // [MEM] 1.1 find and remove a previous entry for the same page and id

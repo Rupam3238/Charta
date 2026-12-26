@@ -10,6 +10,7 @@
 // qt includes
 #include <QActionGroup>
 #include <QActionEvent>
+#include <QAbstractButton>
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QBitmap>
@@ -34,6 +35,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QButtonGroup>
+#include <QTabletEvent>
 #include <QPainter>
 #include <QPen>
 #include <QPointer>
@@ -146,6 +148,58 @@ private:
     std::function<void()> m_cancel;
     bool m_cancelled = false;
     bool m_committing = false;
+};
+
+class TabletClickEventFilter final : public QObject
+{
+public:
+    explicit TabletClickEventFilter(QWidget *button)
+        : QObject(button)
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        auto *button = qobject_cast<QAbstractButton *>(watched);
+        if (!button) {
+            return QObject::eventFilter(watched, event);
+        }
+        switch (event->type()) {
+        case QEvent::TabletPress:
+            m_penDown = true;
+            button->setDown(true);
+            event->accept();
+            return true;
+        case QEvent::TabletMove:
+            if (m_penDown) {
+                event->accept();
+                return true;
+            }
+            return QObject::eventFilter(watched, event);
+        case QEvent::Leave:
+            if (m_penDown) {
+                m_penDown = false;
+                button->setDown(false);
+            }
+            return QObject::eventFilter(watched, event);
+        case QEvent::TabletRelease: {
+            const bool clicked = m_penDown && button->rect().contains(static_cast<QTabletEvent *>(event)->position().toPoint());
+            m_penDown = false;
+            button->setDown(false);
+            if (clicked) {
+                button->click();
+            }
+            event->accept();
+            return true;
+        }
+        default:
+            return QObject::eventFilter(watched, event);
+        }
+    }
+
+private:
+    bool m_penDown = false;
 };
 
 class DrawingToolBarIsland final : public KToolBar
@@ -332,6 +386,8 @@ public:
         m_toggleButton->setAutoRaise(true);
         m_toggleButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         m_toggleButton->setDefaultAction(modeAction);
+        m_activeToolButton->installEventFilter(new TabletClickEventFilter(m_activeToolButton));
+        m_toggleButton->installEventFilter(new TabletClickEventFilter(m_toggleButton));
 
         layout->addWidget(m_activeToolButton);
         layout->addWidget(m_toggleButton);
@@ -2492,6 +2548,9 @@ void AnnotationActionHandler::setupAnnotationToolBarVisibilityAction()
             }
         }
         drawingToolBar->addAction(d->aCompactMode);
+        for (QToolButton *button : drawingToolBar->findChildren<QToolButton *>()) {
+            button->installEventFilter(new TabletClickEventFilter(button));
+        }
     }
     if (d->compactToolBarView) {
         QAction *checkedAction = d->agTools->checkedAction();

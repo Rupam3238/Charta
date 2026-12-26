@@ -19,7 +19,11 @@
 #include <KLocalizedString>
 #include <KMessageBox>
 #include <KWindowSystem>
+#include "core/latencylog.h"
+
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QThread>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDir>
@@ -66,6 +70,33 @@ protected:
     }
 };
 
+namespace
+{
+// Times every event the GUI thread handles, so that whatever blocks it shows up in the latency log.
+class LatencyApplication : public QApplication
+{
+public:
+    using QApplication::QApplication;
+
+    bool notify(QObject *receiver, QEvent *event) override
+    {
+        if (!Okular::LatencyLog::enabled() || QThread::currentThread() != thread()) {
+            return QApplication::notify(receiver, event);
+        }
+        // read these first: the event may delete the receiver
+        const char *className = receiver->metaObject()->className();
+        const int type = event->type();
+        QElapsedTimer timer;
+        timer.start();
+        const bool result = QApplication::notify(receiver, event);
+        if (timer.elapsed() >= 50) {
+            Okular::LatencyLog::write("SLOW-EVENT", QStringLiteral("event type %1 for %2 took %3ms").arg(type).arg(QLatin1String(className)).arg(timer.elapsed()));
+        }
+        return result;
+    }
+};
+}
+
 int main(int argc, char **argv)
 {
     QStringList pluginPaths;
@@ -87,7 +118,8 @@ int main(int argc, char **argv)
 
     QCoreApplication::setAttribute(Qt::AA_CompressTabletEvents);
 
-    QApplication app(argc, argv);
+    LatencyApplication app(argc, argv);
+    Okular::LatencyLog::start();
 
     /**
      * Install event filter to handle macOS file opening.

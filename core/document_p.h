@@ -17,6 +17,7 @@
 // qt/kde/system includes
 #include <KConfigDialog>
 #include <KPluginMetaData>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QMap>
 #include <QMutex>
@@ -352,6 +353,13 @@ public:
     QHash<Annotation *, QPair<int, bool>> m_annotationsPendingModify;
     int m_annotationPixmapRefreshBatchDepth;
     QSet<int> m_annotationPagesPendingPixmapRefresh;
+    // Interactive drawing/erasing adds or removes one annotation per stroke. Each of those used to start (and abort the previous)
+    // full page render immediately, so fast writing kept restarting renders that never finished. When the throttle is set, a page
+    // gets at most one annotation re-render per interval; extra requests are merged into one trailing refresh.
+    int m_annotationRefreshThrottleMs = 0;
+    QElapsedTimer m_annotationRefreshClock;
+    QHash<int, qint64> m_lastAnnotationRefreshMs;
+    QSet<int> m_deferredAnnotationRefreshPages;
 
     QUndoStack *m_undoStack;
     // set when pages have been added, removed or moved since the document was opened or last saved

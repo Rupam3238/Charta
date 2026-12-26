@@ -45,6 +45,7 @@
 #include "core/annotations.h"
 #include "core/area.h"
 #include "core/document.h"
+#include "core/latencylog.h"
 #include "core/page.h"
 #include "core/signatureutils.h"
 #include "editannottooldialog.h"
@@ -2262,6 +2263,7 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
             m_document->addPageAnnotation(m_lockedItem->pageNumber(), annotation);
             if (dynamic_cast<Okular::InkAnnotation *>(annotation)) {
                 pendingFreehandAnnotationName = annotation->uniqueName();
+                Okular::LatencyLog::strokeCommitted(m_lockedItem->pageNumber(), m_document->page(m_lockedItem->pageNumber())->annotationGeneration());
             }
 
             if (auto *textAnnotation = dynamic_cast<Okular::TextAnnotation *>(annotation);
@@ -2362,20 +2364,24 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
                     return;
                 }
                 const QRect repaintRect = it->rect;
+                Okular::LatencyLog::write("LATE", QStringLiteral("page %1: no page image 5s after a stroke, removing its preview").arg(it->pageNumber));
                 m_pendingFreehandHandoffs.erase(it);
                 timeout->deleteLater();
                 m_pageView->viewport()->update(repaintRect.translated(-m_pageView->contentAreaPosition()));
             });
             handoff.timeout->start(5000);
-            // Self-healing: the stroke is only painted here until the page render that contains it arrives. If that has not
-            // happened after a while (the render was superseded or dropped), ask for a fresh one instead of letting the
-            // stroke vanish when the timeout above fires.
-            QTimer::singleShot(1500, this, [this, id = handoff.id] {
+            // Self-healing: the stroke is only painted here until the page render that contains it arrives. If that render
+            // was dropped, ask for a fresh one. While one is still queued or running, asking again would only make a
+            // slow machine render the page twice. The timer goes away together with the timeout above.
+            auto *retry = new QTimer(handoff.timeout);
+            connect(retry, &QTimer::timeout, this, [this, id = handoff.id] {
                 const auto it = std::find_if(m_pendingFreehandHandoffs.cbegin(), m_pendingFreehandHandoffs.cend(), [id](const PendingFreehandHandoff &entry) { return entry.id == id; });
-                if (it != m_pendingFreehandHandoffs.cend()) {
+                if (it != m_pendingFreehandHandoffs.cend() && !m_document->hasPendingPixmapRequest(m_pageView, it->pageNumber)) {
+                    Okular::LatencyLog::write("RETRY", QStringLiteral("page %1: render was dropped, asking again").arg(it->pageNumber));
                     m_document->refreshPixmaps(it->pageNumber);
                 }
             });
+            retry->start(1500);
             m_pendingFreehandHandoffs.push_back(std::move(handoff));
         }
 
@@ -2403,6 +2409,7 @@ QRect PageViewAnnotator::routeMouseEvent(QMouseEvent *e, PageViewItem *item)
     // figure out the event type and button
     AnnotatorEngine::decodeEvent(e, &eventType, &button);
     modifiers.pressure = pressure;
+    Okular::LatencyLog::penEvent("mouse", e->type(), e->timestamp());
 
     // Constrain angle if action checked XOR shift button pressed.
     modifiers.constrainRatioAndAngle = (bool(constrainRatioAndAngleActive()) != bool(e->modifiers() & Qt::ShiftModifier));
@@ -2435,6 +2442,7 @@ QRect PageViewAnnotator::routeTabletEvent(QTabletEvent *e, PageViewItem *item, c
 
     AnnotatorEngine::decodeEvent(e, &eventType, &button, &pressure);
     modifiers.pressure = pressure;
+    Okular::LatencyLog::penEvent("tablet", e->type(), e->timestamp());
     modifiers.constrainRatioAndAngle = (bool(constrainRatioAndAngleActive()) != bool(e->modifiers() & Qt::ShiftModifier));
 
     const QPointF globalPosF = e->globalPosition();

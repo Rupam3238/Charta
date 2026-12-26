@@ -23,7 +23,7 @@ ki18n_wrap_ui(charta_SRCS
 
 add_executable(charta ${charta_SRCS})
 
-target_link_libraries(charta KF6::I18n KF6::Parts KF6::WindowSystem KF6::Crash KF6::IconThemes KF6::KIOGui)
+target_link_libraries(charta chartacore KF6::I18n KF6::Parts KF6::WindowSystem KF6::Crash KF6::IconThemes KF6::KIOGui)
 if (TARGET Qt6::DBus)
     target_link_libraries(charta Qt6::DBus)
 endif()

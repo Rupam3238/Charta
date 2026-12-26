@@ -69,6 +69,7 @@
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QElapsedTimer>
+#include <QTabletEvent>
 #include <QTimer>
 #include <QUuid>
 #include <QToolButton>
@@ -122,6 +123,7 @@
 #include "core/document_p.h"
 #include "core/form.h"
 #include "core/generator.h"
+#include "core/latencylog.h"
 #include "core/page.h"
 #include "core/printoptionswidget.h"
 #include "drawingtoolactions.h"
@@ -3302,6 +3304,7 @@ static bool copyFileAtomically(const QString &sourcePath, const QString &destina
 
 bool Part::saveAs(const QUrl &saveUrl, SaveAsFlags flags)
 {
+    const Okular::LatencyLog::Scope latencyScope("save", 20);
     // Captured before the backing file is swapped to saveUrl below
     const bool wasUntitled = m_untitledDocument;
     const QString untitledTempPath = m_untitledTempPath;
@@ -3707,16 +3710,20 @@ void Part::slotAutoSave()
         return;
     }
 
-    // Never interrupt the user: not while a button is held (drag, stroke, shape), not within 2 s of the last input,
+    // Never interrupt the user: not while a button is held (drag, stroke, shape), not within 5 s of the last input,
     // and not while a dialog is open. Try again shortly instead of waiting for the next full interval.
-    const bool busy = QGuiApplication::mouseButtons() != Qt::NoButton || (m_lastUserInteraction.isValid() && m_lastUserInteraction.elapsed() < 2000) || QApplication::activeModalWidget();
+    const bool busy = QGuiApplication::mouseButtons() != Qt::NoButton || (m_lastUserInteraction.isValid() && m_lastUserInteraction.elapsed() < 5000) || QApplication::activeModalWidget();
     if (busy) {
         m_autoSaveRetryTimer->start(2500);
         return;
     }
 
     m_autoSaveInProgress = true;
-    saveFile(); // same code path as Ctrl+S: temp file, atomic copy, backing-file swap, history marked clean
+    Okular::LatencyLog::write("AUTOSAVE", QStringLiteral("starting, %1 pages, file size %2 bytes").arg(m_document->pages()).arg(QFileInfo(localFilePath()).size()));
+    {
+        const Okular::LatencyLog::Scope latencyScope("autosave", 0);
+        saveFile(); // same code path as Ctrl+S: temp file, atomic copy, backing-file swap, history marked clean
+    }
     m_autoSaveInProgress = false;
 }
 
@@ -4633,7 +4640,12 @@ bool Part::eventFilter(QObject *watched, QEvent *event)
     case QEvent::TabletPress:
     case QEvent::TabletRelease:
     case QEvent::KeyPress:
+    case QEvent::TabletMove:
     case QEvent::Wheel:
+        // a long stroke must count as activity all along; a pen merely hovering must not hold autosave off
+        if (event->type() == QEvent::TabletMove && static_cast<QTabletEvent *>(event)->buttons() == Qt::NoButton) {
+            break;
+        }
         if (watched == m_pageView || watched == m_pageView->viewport()) {
             m_lastUserInteraction.restart();
         }

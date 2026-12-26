@@ -1,0 +1,1166 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ec8b4fd..5dea43a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -448,6 +448,7 @@ set(chartacore_SRCS
+    core/movie.cpp
+    core/observer.cpp
+    core/debug.cpp
++   core/latencylog.cpp
+    core/page.cpp
+    core/pagecontroller.cpp
+    core/pagesize.cpp
+diff --git a/core/document.cpp b/core/document.cpp
+index 95628ed..856f9d0 100644
+--- a/core/document.cpp
++++ b/core/document.cpp
+@@ -76,6 +76,7 @@
+ #include "generator_p.h"
+ #include "interfaces/configinterface.h"
+ #include "interfaces/guiinterface.h"
++#include "latencylog.h"
+ #include "interfaces/printinterface.h"
+ #include "interfaces/saveinterface.h"
+ #include "misc.h"
+@@ -347,6 +348,7 @@ qulonglong DocumentPrivate::calculateMemoryToFree()
+ 
+ void DocumentPrivate::cleanupPixmapMemory()
+ {
++    const Okular::LatencyLog::Scope latencyScope("cleanupPixmapMemory", 20);
+     cleanupPixmapMemory(calculateMemoryToFree());
+ }
+ 
+@@ -1406,6 +1408,7 @@ void DocumentPrivate::recalculateForms()
+ 
+ void DocumentPrivate::saveDocumentInfo() const
+ {
++    const Okular::LatencyLog::Scope latencyScope("saveDocumentInfo", 20);
+     if (m_xmlFileName.isEmpty()) {
+         return;
+     }
+@@ -1502,6 +1505,12 @@ void DocumentPrivate::slotTimedMemoryCheck()
+     }
+ }
+ 
++static QString observerName(DocumentObserver *observer)
++{
++    const auto *object = dynamic_cast<QObject *>(observer);
++    return object ? QString::fromLatin1(object->metaObject()->className()) : QStringLiteral("observer");
++}
++
+ void DocumentPrivate::sendGeneratorPixmapRequest()
+ {
+     /* If the pixmap cache will have to be cleaned in order to make room for the
+@@ -1679,6 +1688,16 @@ void DocumentPrivate::sendGeneratorPixmapRequest()
+         // we can not really know if the generator can do async requests
+         m_executingPixmapRequests.push_back(request);
+         m_pixmapRequestsMutex.unlock();
++        LatencyLog::write("RENDER-START",
++                          QStringLiteral("page %1 %2x%3 for %4 preload=%5 forced=%6 tile=%7 revision=%8")
++                              .arg(request->pageNumber())
++                              .arg(request->width())
++                              .arg(request->height())
++                              .arg(observerName(request->observer()))
++                              .arg(request->preload())
++                              .arg(request->d->mForce)
++                              .arg(request->isTile())
++                              .arg(request->annotationGeneration()));
+         if (request->page()->isBlank()) {
+             // pages added by the user are not backed by the generator
+             generateBlankPagePixmap(request);
+@@ -3887,15 +3906,29 @@ bool DocumentPrivate::abortExecutingRendering(int page)
+     bool aborted = false;
+     m_pixmapRequestsMutex.lock();
+     for (PixmapRequest *executingRequest : std::as_const(m_executingPixmapRequests)) {
+-        if (executingRequest->pageNumber() == page && executingRequest->d->mShouldAbortRender == 0 && executingRequest->d->mResultImage.isNull()) {
++        if (executingRequest->d->mShouldAbortRender != 0 || !executingRequest->d->mResultImage.isNull()) {
++            continue;
++        }
++        // A render of this page is out of date. A preload (of any page) is only done ahead of time, yet it holds the
++        // generator lock all the same; it can be dropped and will be asked for again when needed.
++        const bool samePage = executingRequest->pageNumber() == page;
++        if (samePage || executingRequest->preload()) {
++            LatencyLog::write("RENDER-ABORT", QStringLiteral("page %1 preload=%2, to free the PDF lock for an edit on page %3").arg(executingRequest->pageNumber()).arg(executingRequest->preload()).arg(page));
+             abortRequestSoftly(executingRequest);
+-            aborted = true;
++            aborted = aborted || samePage; // the caller redraws this page when its render was aborted
+         }
+     }
+     m_pixmapRequestsMutex.unlock();
+     return aborted;
+ }
+ 
++bool Document::hasPendingPixmapRequest(const DocumentObserver *observer, int page) const
++{
++    const auto matches = [observer, page](const PixmapRequest *request) { return request->observer() == observer && request->pageNumber() == page && !request->shouldAbortRender(); };
++    QMutexLocker locker(&d->m_pixmapRequestsMutex);
++    return std::ranges::any_of(d->m_pixmapRequestsStack, matches) || std::ranges::any_of(d->m_executingPixmapRequests, matches);
++}
++
+ void Document::requestPixmaps(const QList<PixmapRequest *> &requests)
+ {
+     requestPixmaps(requests, RemoveAllPrevious);
+@@ -4133,6 +4166,7 @@ void Document::recalculateForms()
+ 
+ void Document::addPageAnnotation(int page, Annotation *annotation)
+ {
++    const Okular::LatencyLog::Scope latencyScope("addPageAnnotation", 20);
+     // Transform annotation's base boundary rectangle into unrotated coordinates
+     Page *p = d->m_pagesVector.value(page, nullptr);
+     if (!p || !annotation) {
+@@ -4469,6 +4503,7 @@ void Document::prepareToModifyAnnotationProperties(Annotation *annotation)
+ 
+ void Document::modifyPageAnnotationProperties(int page, Annotation *annotation)
+ {
++    const Okular::LatencyLog::Scope latencyScope("modifyAnnotation", 20);
+     Q_ASSERT(!d->m_prevPropsOfAnnotBeingModified.isNull());
+     if (d->m_prevPropsOfAnnotBeingModified.isNull()) {
+         qCCritical(OkularCoreDebug) << "Error: Document::prepareToModifyAnnotationProperties must be called before Annotation is modified";
+@@ -4778,12 +4813,14 @@ bool Document::canRemovePageAnnotation(const Annotation *annotation) const
+ 
+ void Document::removePageAnnotation(int page, Annotation *annotation)
+ {
++    const Okular::LatencyLog::Scope latencyScope("removePageAnnotations", 20);
+     QUndoCommand *uc = new RemoveAnnotationCommand(this->d, annotation, page);
+     d->m_undoStack->push(uc);
+ }
+ 
+ void Document::removePageAnnotations(int page, const QList<Annotation *> &annotations)
+ {
++    const Okular::LatencyLog::Scope latencyScope("removePageAnnotations", 20);
+     d->beginAnnotationPixmapRefreshBatch();
+     d->beginAnnotationChangeBatch();
+     d->m_undoStack->beginMacro(i18nc("remove a collection of annotations from the page", "remove annotations"));
+@@ -5172,6 +5209,7 @@ void Document::cancelSearch()
+ 
+ void Document::undo()
+ {
++    const Okular::LatencyLog::Scope latencyScope("undo", 20);
+     // An undo step can be a macro with hundreds of children (e.g. moving a big selection). Without batching, every
+     // child notifies the observers and restarts a page render, and every following child then blocks on the
+     // generator mutex held by that render.
+@@ -5185,6 +5223,7 @@ void Document::undo()
+ 
+ void Document::redo()
+ {
++    const Okular::LatencyLog::Scope latencyScope("redo", 20);
+     d->beginAnnotationPixmapRefreshBatch();
+     d->beginAnnotationChangeBatch();
+     d->m_undoStack->redo();
+@@ -6216,6 +6255,7 @@ bool Document::canSwapBackingFile() const
+ 
+ bool Document::swapBackingFile(const QString &newFileName, const QUrl &url)
+ {
++    const Okular::LatencyLog::Scope latencyScope("swapBackingFile", 20);
+     if (!d->m_generator) {
+         return false;
+     }
+@@ -6896,6 +6936,8 @@ void DocumentPrivate::requestDone(PixmapRequest *req)
+     }
+ #endif
+ 
++    LatencyLog::write("RENDER-END", QStringLiteral("page %1 for %2 revision=%3 aborted=%4").arg(req->pageNumber()).arg(observerName(req->observer())).arg(req->annotationGeneration()).arg(req->shouldAbortRender()));
++
+     if (!req->shouldAbortRender()) {
+         // [MEM] 1.1 find and remove a previous entry for the same page and id
+         auto it = std::ranges::find_if(m_allocatedPixmaps, [&](AllocatedPixmap *const p) { //
+diff --git a/core/document.h b/core/document.h
+index 21653b9..313ba36 100644
+--- a/core/document.h
++++ b/core/document.h
+@@ -562,6 +562,11 @@ public:
+     };
+     Q_DECLARE_FLAGS(PixmapRequestFlags, PixmapRequestFlag)
+ 
++    /**
++     * Whether a render of @p page for @p observer is queued or running.
++     */
++    bool hasPendingPixmapRequest(const DocumentObserver *observer, int page) const;
++
+     /**
+      * Sends @p requests for pixmap generation.
+      *
+diff --git a/core/latencylog.cpp b/core/latencylog.cpp
+new file mode 100644
+index 0000000..61230a7
+--- /dev/null
++++ b/core/latencylog.cpp
+@@ -0,0 +1,505 @@
++/*
++    SPDX-FileCopyrightText: 2026 Rupam3238
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++#include "latencylog.h"
++
++#include <QCoreApplication>
++#include <QDateTime>
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QLockFile>
++#include <QMutex>
++#include <QSaveFile>
++#include <QStandardPaths>
++#include <QThread>
++#include <QTimer>
++#include <QWaitCondition>
++
++#include <algorithm>
++#include <atomic>
++#include <limits>
++#include <vector>
++
++namespace Okular::LatencyLog
++{
++namespace
++{
++constexpr qint64 KeepSeconds = 30 * 60;
++constexpr qint64 PruneEveryMs = 2 * 60 * 1000;
++constexpr qint64 HeartbeatMs = 200;
++constexpr qint64 StallMs = 400;
++constexpr qsizetype MaxPendingBytes = 8 * 1024 * 1024;
++
++struct Stroke {
++    int number = 0;
++    int page = -1;
++    quint64 revision = 0;
++    qint64 released = 0;
++    bool delivered = false;
++    bool reportedMissing = false;
++};
++
++struct State {
++    std::atomic<bool> running {false};
++    std::atomic<qint64> heartbeat {0};
++    QElapsedTimer clock;
++    QString path;
++
++    QMutex mutex; // guards everything below; never held while doing I/O
++    QWaitCondition wake;
++    QByteArray pending;
++    int dropped = 0;
++    std::vector<const char *> guiScopes;
++    QString lockHolder;
++    qint64 lockHeldSince = 0;
++    QString guiLockWait;
++
++    // the stroke being drawn
++    int strokeCount = 0;
++    bool down = false;
++    qint64 pressed = 0;
++    qint64 released = 0;
++    qint64 lastMove = 0;
++    qint64 maxGap = 0;
++    qint64 maxDelay = 0;
++    int moves = 0;
++    bool awaitPressPaint = false;
++    bool awaitReleasePaint = false;
++    qint64 clockOffset = std::numeric_limits<qint64>::max();
++    std::vector<Stroke> strokes; // finished, not yet seen on screen
++
++    QThread *thread = nullptr;
++    QTimer *heartbeatTimer = nullptr;
++};
++
++State &state()
++{
++    static State *s = new State; // deliberately leaked: render threads may log during shutdown
++    return *s;
++}
++
++bool isGuiThread()
++{
++    return QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread();
++}
++
++// caller holds state().mutex
++void appendLocked(const char *category, const QString &message)
++{
++    State &s = state();
++    if (s.pending.size() > MaxPendingBytes) {
++        ++s.dropped;
++        return;
++    }
++    const char *thread = isGuiThread() ? "gui" : "bg";
++    s.pending += QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzz")).toLatin1() + ' ' + QByteArray::number(QCoreApplication::applicationPid()) + ' ' + thread + ' ' + category + ' '
++        + message.toUtf8() + '\n';
++}
++
++QByteArray procValue(const char *file, const QByteArray &key)
++{
++    QFile f(QString::fromLatin1(file));
++    if (!f.open(QIODevice::ReadOnly)) {
++        return "?";
++    }
++    const QList<QByteArray> lines = f.readAll().split('\n');
++    for (const QByteArray &line : lines) {
++        if (line.startsWith(key)) {
++            return line.mid(key.size()).simplified();
++        }
++    }
++    return "?";
++}
++
++QString systemSnapshot()
++{
++    const auto text = [](const QByteArray &b) { return QString::fromLatin1(b); };
++    return QStringLiteral("rss=%1 swap=%2 memAvailable=%3 load=[%4] pressureCpu=[%5] pressureIo=[%6] pressureMem=[%7]")
++        .arg(text(procValue("/proc/self/status", "VmRSS:")),
++             text(procValue("/proc/self/status", "VmSwap:")),
++             text(procValue("/proc/meminfo", "MemAvailable:")),
++             text(procValue("/proc/loadavg", "")),
++             text(procValue("/proc/pressure/cpu", "some ")),
++             text(procValue("/proc/pressure/io", "some ")),
++             text(procValue("/proc/pressure/memory", "some ")));
++}
++
++// caller holds state().mutex
++QString guiActivityLocked()
++{
++    State &s = state();
++    QStringList scopes;
++    for (const char *name : s.guiScopes) {
++        scopes << QString::fromLatin1(name);
++    }
++    QString activity = QStringLiteral("guiIn=[%1]").arg(scopes.join(QStringLiteral(" > ")));
++    if (!s.guiLockWait.isEmpty()) {
++        activity += QStringLiteral(" guiWaitingForLockIn=[%1]").arg(s.guiLockWait);
++    }
++    if (!s.lockHolder.isEmpty()) {
++        activity += QStringLiteral(" lockHeldBy=[%1] for %2ms").arg(s.lockHolder).arg(s.clock.elapsed() - s.lockHeldSince);
++    }
++    return activity;
++}
++
++void appendToFile(const QByteArray &data)
++{
++    State &s = state();
++    QLockFile guard(s.path + QStringLiteral(".lock")); // several Charta processes share the file
++    if (!guard.tryLock(2000)) {
++        return;
++    }
++    QFile file(s.path);
++    if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
++        file.write(data);
++    }
++}
++
++void prune()
++{
++    State &s = state();
++    QLockFile guard(s.path + QStringLiteral(".lock"));
++    if (!guard.tryLock(2000)) {
++        return;
++    }
++    QFile in(s.path);
++    QSaveFile out(s.path);
++    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly)) {
++        return;
++    }
++    // ISO timestamps sort as text
++    const QByteArray cutoff = QDateTime::currentDateTime().addSecs(-KeepSeconds).toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzz")).toLatin1();
++    bool keep = false;
++    while (!in.atEnd()) {
++        const QByteArray line = in.readLine();
++        keep = keep || line.left(cutoff.size()) >= cutoff;
++        if (keep) {
++            out.write(line);
++        }
++    }
++    out.commit();
++}
++
++void writerLoop()
++{
++    State &s = state();
++    qint64 lastPrune = 0;
++    qint64 lastSnapshot = 0;
++    qint64 stallSince = 0;
++    qint64 lastStallReport = 0;
++    prune();
++    while (true) {
++        const qint64 now = s.clock.elapsed();
++        const bool running = s.running;
++
++        // the GUI thread watchdog
++        const qint64 beat = s.heartbeat;
++        const bool stalled = running && beat > 0 && now - beat > StallMs;
++        QString snapshot;
++        if ((stalled && (!stallSince || now - lastStallReport > 1000)) || now - lastSnapshot > 30000) {
++            snapshot = systemSnapshot(); // read /proc without holding the mutex
++        }
++
++        QByteArray batch;
++        {
++            QMutexLocker locker(&s.mutex);
++            if (stalled && (!stallSince || now - lastStallReport > 1000)) {
++                stallSince = stallSince ? stallSince : beat;
++                lastStallReport = now;
++                appendLocked("STALL", QStringLiteral("GUI thread unresponsive for %1ms %2 %3").arg(now - beat).arg(guiActivityLocked(), snapshot));
++            } else if (!stalled && stallSince) {
++                appendLocked("STALL-END", QStringLiteral("GUI thread was unresponsive for about %1ms").arg(beat - stallSince));
++                stallSince = 0;
++            }
++            if (now - lastSnapshot > 30000) {
++                lastSnapshot = now;
++                appendLocked("SYSTEM", snapshot);
++            }
++            for (Stroke &stroke : s.strokes) {
++                if (!stroke.delivered && !stroke.reportedMissing && now - stroke.released > 2000) {
++                    stroke.reportedMissing = true;
++                    appendLocked("LATE", QStringLiteral("stroke #%1 page %2 still not in the page image 2s after pen up %3").arg(stroke.number).arg(stroke.page).arg(guiActivityLocked()));
++                }
++            }
++            std::erase_if(s.strokes, [now](const Stroke &stroke) { return now - stroke.released > 60000; });
++            if (s.dropped) {
++                const int dropped = std::exchange(s.dropped, 0);
++                batch = std::exchange(s.pending, {});
++                appendLocked("LOG", QStringLiteral("%1 lines dropped (logging faster than the disk)").arg(dropped));
++            }
++            batch += std::exchange(s.pending, {});
++        }
++
++        if (!batch.isEmpty()) {
++            appendToFile(batch);
++        }
++        if (!running) {
++            return;
++        }
++        if (now - lastPrune > PruneEveryMs) {
++            lastPrune = now;
++            prune();
++        }
++
++        QMutexLocker locker(&s.mutex);
++        if (s.running) {
++            s.wake.wait(&s.mutex, HeartbeatMs);
++        }
++    }
++}
++
++void stop()
++{
++    State &s = state();
++    if (!s.running.exchange(false)) {
++        return;
++    }
++    delete std::exchange(s.heartbeatTimer, nullptr);
++    {
++        QMutexLocker locker(&s.mutex);
++        appendLocked("LOG", QStringLiteral("Charta closing"));
++        s.wake.wakeAll();
++    }
++    s.thread->wait();
++    delete std::exchange(s.thread, nullptr);
++}
++}
++
++void start()
++{
++    State &s = state();
++    if (s.running || !isGuiThread() || qgetenv("CHARTA_LATENCY_LOG") == "0") {
++        return;
++    }
++    const QString directory = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/charta");
++    if (!QDir().mkpath(directory)) {
++        return;
++    }
++    s.path = directory + QStringLiteral("/latency.log");
++    s.clock.start();
++    s.running = true;
++    {
++        QMutexLocker locker(&s.mutex);
++        appendLocked("LOG", QStringLiteral("Charta started, Qt %1, platform %2, cpus %3").arg(QString::fromLatin1(qVersion()), qEnvironmentVariable("XDG_SESSION_TYPE")).arg(QThread::idealThreadCount()));
++    }
++    s.heartbeatTimer = new QTimer;
++    QObject::connect(s.heartbeatTimer, &QTimer::timeout, s.heartbeatTimer, [] { state().heartbeat = state().clock.elapsed(); });
++    s.heartbeatTimer->start(HeartbeatMs);
++    s.thread = QThread::create(writerLoop);
++    s.thread->start(QThread::LowPriority);
++    qAddPostRoutine(stop);
++}
++
++bool enabled()
++{
++    return state().running;
++}
++
++QString filePath()
++{
++    return state().path;
++}
++
++void write(const char *category, const QString &message)
++{
++    if (!enabled()) {
++        return;
++    }
++    QMutexLocker locker(&state().mutex);
++    appendLocked(category, message);
++}
++
++void penEvent(const char *device, QEvent::Type type, quint64 timestamp)
++{
++    if (!enabled()) {
++        return;
++    }
++    State &s = state();
++    const bool press = type == QEvent::TabletPress || type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick;
++    const bool release = type == QEvent::TabletRelease || type == QEvent::MouseButtonRelease;
++    const qint64 now = s.clock.elapsed();
++
++    QMutexLocker locker(&s.mutex);
++    if (!press && !release && !s.down) {
++        return; // hovering
++    }
++    // Event timestamps use the window system's clock. The smallest difference ever seen stands for "no delay".
++    qint64 delay = 0;
++    if (timestamp) {
++        const qint64 difference = now - qint64(timestamp);
++        s.clockOffset = std::min(s.clockOffset, difference);
++        delay = difference - s.clockOffset;
++    }
++
++    if (press) {
++        ++s.strokeCount;
++        s.down = true;
++        s.pressed = s.lastMove = now;
++        s.moves = 0;
++        s.maxGap = 0;
++        s.maxDelay = delay;
++        s.awaitPressPaint = true;
++        s.awaitReleasePaint = false;
++        appendLocked("PEN-DOWN", QStringLiteral("stroke #%1 %2 eventDelay=%3ms").arg(s.strokeCount).arg(QString::fromLatin1(device)).arg(delay));
++    } else if (release) {
++        if (!s.down) {
++            return;
++        }
++        s.down = false;
++        s.released = now;
++        s.awaitReleasePaint = true;
++        appendLocked("PEN-UP",
++                     QStringLiteral("stroke #%1 eventDelay=%2ms duration=%3ms moves=%4 longestGapBetweenMoves=%5ms worstEventDelay=%6ms")
++                         .arg(s.strokeCount)
++                         .arg(delay)
++                         .arg(now - s.pressed)
++                         .arg(s.moves)
++                         .arg(s.maxGap)
++                         .arg(std::max(s.maxDelay, delay)));
++    } else {
++        const qint64 gap = now - s.lastMove;
++        s.lastMove = now;
++        ++s.moves;
++        s.maxGap = std::max(s.maxGap, gap);
++        s.maxDelay = std::max(s.maxDelay, delay);
++        // only unusual moves get a line of their own
++        if (gap > 60 || delay > 40) {
++            appendLocked("PEN-MOVE-LATE", QStringLiteral("stroke #%1 gap=%2ms eventDelay=%3ms").arg(s.strokeCount).arg(gap).arg(delay));
++        }
++    }
++}
++
++void strokeCommitted(int page, quint64 revision)
++{
++    if (!enabled()) {
++        return;
++    }
++    State &s = state();
++    QMutexLocker locker(&s.mutex);
++    const qint64 now = s.clock.elapsed();
++    const qint64 released = s.down ? now : s.released;
++    s.strokes.push_back({s.strokeCount, page, revision, released, false, false});
++    appendLocked("COMMITTED", QStringLiteral("stroke #%1 page %2 revision %3, %4ms after pen up").arg(s.strokeCount).arg(page).arg(revision).arg(now - released));
++}
++
++void pageImageDelivered(int page, quint64 revision)
++{
++    if (!enabled()) {
++        return;
++    }
++    State &s = state();
++    QMutexLocker locker(&s.mutex);
++    const qint64 now = s.clock.elapsed();
++    for (Stroke &stroke : s.strokes) {
++        if (!stroke.delivered && stroke.page == page && stroke.revision <= revision) {
++            stroke.delivered = true;
++            appendLocked("IN-PAGE-IMAGE", QStringLiteral("stroke #%1 page %2, %3ms after pen up").arg(stroke.number).arg(page).arg(now - stroke.released));
++        }
++    }
++}
++
++void painted(qint64 milliseconds)
++{
++    if (!enabled()) {
++        return;
++    }
++    State &s = state();
++    QMutexLocker locker(&s.mutex);
++    const qint64 now = s.clock.elapsed();
++    if (milliseconds > 30) {
++        appendLocked("SLOW-PAINT", QStringLiteral("page view paint took %1ms").arg(milliseconds));
++    }
++    if (std::exchange(s.awaitPressPaint, false)) {
++        appendLocked("PAINT", QStringLiteral("stroke #%1 first paint %2ms after pen down").arg(s.strokeCount).arg(now - s.pressed));
++    }
++    if (std::exchange(s.awaitReleasePaint, false)) {
++        appendLocked("PAINT", QStringLiteral("stroke #%1 first paint %2ms after pen up").arg(s.strokeCount).arg(now - s.released));
++    }
++    std::erase_if(s.strokes, [now](const Stroke &stroke) {
++        if (stroke.delivered) {
++            appendLocked("ON-SCREEN", QStringLiteral("stroke #%1 page image painted %2ms after pen up").arg(stroke.number).arg(now - stroke.released));
++        }
++        return stroke.delivered;
++    });
++}
++
++Scope::Scope(const char *name, int reportAboveMs)
++    : m_name(name)
++    , m_reportAboveMs(reportAboveMs)
++{
++    if (!enabled()) {
++        return;
++    }
++    m_timer.start();
++    if (isGuiThread()) {
++        QMutexLocker locker(&state().mutex);
++        state().guiScopes.push_back(name);
++        m_pushed = true;
++    }
++}
++
++Scope::~Scope()
++{
++    if (!m_timer.isValid() || !enabled()) {
++        return;
++    }
++    const qint64 elapsed = m_timer.elapsed();
++    QMutexLocker locker(&state().mutex);
++    if (m_pushed && !state().guiScopes.empty()) {
++        state().guiScopes.pop_back();
++    }
++    if (elapsed >= m_reportAboveMs) {
++        appendLocked("SLOW", QStringLiteral("%1 took %2ms").arg(QString::fromLatin1(m_name)).arg(elapsed));
++    }
++}
++
++void lock(QMutex *mutex, const QString &who)
++{
++    if (!enabled()) {
++        mutex->lock();
++        return;
++    }
++    State &s = state();
++    const bool gui = isGuiThread();
++    QElapsedTimer timer;
++    timer.start();
++    QString holder;
++    if (!mutex->tryLock()) {
++        {
++            QMutexLocker locker(&s.mutex);
++            holder = s.lockHolder.isEmpty() ? QStringLiteral("unknown") : s.lockHolder;
++            if (gui) {
++                s.guiLockWait = who;
++            }
++        }
++        mutex->lock();
++    }
++    QMutexLocker locker(&s.mutex);
++    if (gui) {
++        s.guiLockWait.clear();
++    }
++    s.lockHolder = who;
++    s.lockHeldSince = s.clock.elapsed();
++    if (timer.elapsed() >= 5) {
++        appendLocked(gui ? "GUI-BLOCKED" : "LOCK-WAIT", QStringLiteral("%1 waited %2ms for the PDF lock, held by [%3]").arg(who).arg(timer.elapsed()).arg(holder));
++    }
++}
++
++void unlock(QMutex *mutex)
++{
++    if (enabled()) {
++        State &s = state();
++        QMutexLocker locker(&s.mutex);
++        const qint64 held = s.clock.elapsed() - s.lockHeldSince;
++        if (held >= 50) {
++            appendLocked("LOCK-HELD", QStringLiteral("%1 held the PDF lock for %2ms").arg(s.lockHolder).arg(held));
++        }
++        s.lockHolder.clear();
++    }
++    mutex->unlock();
++}
++}
+diff --git a/core/latencylog.h b/core/latencylog.h
+new file mode 100644
+index 0000000..8b4b377
+--- /dev/null
++++ b/core/latencylog.h
+@@ -0,0 +1,88 @@
++/*
++    SPDX-FileCopyrightText: 2026 Rupam3238
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++#ifndef OKULAR_LATENCYLOG_H
++#define OKULAR_LATENCYLOG_H
++
++#include "chartacore_export.h"
++
++#include <QElapsedTimer>
++#include <QEvent>
++#include <QString>
++
++class QMutex;
++
++/**
++ * A rolling "flight recorder" for diagnosing strokes that appear late.
++ *
++ * It keeps the last 30 minutes in <generic data dir>/charta/latency.log. Lines are written by a separate thread, so
++ * they reach the disk even while the GUI thread is stuck. Nothing from the document (text, file name, coordinates)
++ * is recorded. Every call is a no-op until start() has been called, and CHARTA_LATENCY_LOG=0 disables it.
++ */
++namespace Okular::LatencyLog
++{
++CHARTACORE_EXPORT void start();
++CHARTACORE_EXPORT bool enabled();
++CHARTACORE_EXPORT QString filePath();
++CHARTACORE_EXPORT void write(const char *category, const QString &message);
++
++/** A pen or mouse event that reached the drawing tool. @p timestamp is QInputEvent::timestamp(). */
++CHARTACORE_EXPORT void penEvent(const char *device, QEvent::Type type, quint64 timestamp);
++/** The stroke just finished is now in the document; a page image with revision >= @p revision contains it. */
++CHARTACORE_EXPORT void strokeCommitted(int page, quint64 revision);
++/** The page view received a new page image. */
++CHARTACORE_EXPORT void pageImageDelivered(int page, quint64 revision);
++/** The page view finished painting. */
++CHARTACORE_EXPORT void painted(qint64 milliseconds);
++
++/** Names what the GUI thread is doing (shown in stall reports) and logs it if it takes too long. */
++class CHARTACORE_EXPORT Scope
++{
++public:
++    explicit Scope(const char *name, int reportAboveMs = 20);
++    ~Scope();
++    Scope(const Scope &) = delete;
++    Scope &operator=(const Scope &) = delete;
++
++private:
++    const char *m_name;
++    int m_reportAboveMs;
++    bool m_pushed = false;
++    QElapsedTimer m_timer;
++};
++
++/** lock() and unlock() of the generator mutex, recording who waited for it, for how long, and who held it. */
++CHARTACORE_EXPORT void lock(QMutex *mutex, const QString &who);
++CHARTACORE_EXPORT void unlock(QMutex *mutex);
++
++class MutexLocker
++{
++public:
++    MutexLocker(QMutex *mutex, const char *who)
++        : m_mutex(mutex)
++    {
++        lock(m_mutex, QString::fromLatin1(who));
++    }
++    ~MutexLocker()
++    {
++        unlock();
++    }
++    void unlock()
++    {
++        if (m_mutex) {
++            LatencyLog::unlock(m_mutex);
++            m_mutex = nullptr;
++        }
++    }
++    MutexLocker(const MutexLocker &) = delete;
++    MutexLocker &operator=(const MutexLocker &) = delete;
++
++private:
++    QMutex *m_mutex;
++};
++}
++
++#endif
+diff --git a/generators/poppler/annots.cpp b/generators/poppler/annots.cpp
+index 6691573..5709e66 100644
+--- a/generators/poppler/annots.cpp
++++ b/generators/poppler/annots.cpp
+@@ -11,6 +11,7 @@
+ #include "annots.h"
+ 
+ // qt/kde includes
++#include <core/latencylog.h>
+ #include <QDateTime>
+ #include <QDir>
+ #include <QFileInfo>
+@@ -166,14 +167,14 @@ int PopplerAnnotationProxy::annotationIndex(int page, const Okular::Annotation *
+         return -1;
+     }
+ 
+-    QMutexLocker ml(mutex);
++    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation annotationIndex");
+     std::unique_ptr<Poppler::Page> popplerPage = ppl_doc->page(page);
+     return popplerPage ? popplerPage->annotationIndex(nativeAnnotation) : -1;
+ }
+ 
+ int PopplerAnnotationProxy::annotationCount(int page) const
+ {
+-    QMutexLocker ml(mutex);
++    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation annotationCount");
+     std::unique_ptr<Poppler::Page> popplerPage = ppl_doc->page(page);
+     return popplerPage ? popplerPage->annotationCount() : 0;
+ }
+@@ -189,7 +190,7 @@ bool PopplerAnnotationProxy::moveAnnotationToIndex(int page, Okular::Annotation
+         return false;
+     }
+ 
+-    QMutexLocker ml(mutex);
++    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation moveAnnotationToIndex");
+     std::unique_ptr<Poppler::Page> popplerPage = ppl_doc->page(page);
+     return popplerPage && popplerPage->moveAnnotation(nativeAnnotation, index);
+ }
+@@ -997,7 +998,7 @@ Poppler::Annotation *createPopplerAnnotationFromOkularAnnotation(const Okular::A
+ 
+ void PopplerAnnotationProxy::notifyAddition(Okular::Annotation *okl_ann, int page)
+ {
+-    QMutexLocker ml(mutex);
++    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyAddition");
+ 
+     std::unique_ptr<Poppler::Page> ppl_page = ppl_doc->page(page);
+ 
+@@ -1057,13 +1058,13 @@ void PopplerAnnotationProxy::notifyModification(const Okular::Annotation *okl_an
+         // duration of a page render (which the first step just triggered), so
+         // locking here would block the GUI thread on every mouse move.
+         if (!(ppl_ann->flags() & Poppler::Annotation::Hidden)) {
+-            QMutexLocker ml(mutex);
++            const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyModification");
+             ppl_ann->setFlags(Poppler::Annotation::Hidden);
+         }
+         return;
+     }
+ 
+-    QMutexLocker ml(mutex);
++    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyModification");
+ 
+     // Changing the boundary of a stamp makes Poppler drop its appearance stream, and
+     // the stamp is then rebuilt from the image file.  If that file vanished (cache
+@@ -1195,7 +1196,7 @@ void PopplerAnnotationProxy::notifyRemoval(Okular::Annotation *okl_ann, int page
+         return;
+     }
+ 
+-    QMutexLocker ml(mutex);
++    const Okular::LatencyLog::MutexLocker ml(mutex, "annotation notifyRemoval");
+ 
+     std::unique_ptr<Poppler::Page> ppl_page = ppl_doc->page(page);
+     annotationsOnOpenHash->remove(okl_ann);
+diff --git a/generators/poppler/generator_pdf.cpp b/generators/poppler/generator_pdf.cpp
+index e5f3fbb..ebbeb19 100644
+--- a/generators/poppler/generator_pdf.cpp
++++ b/generators/poppler/generator_pdf.cpp
+@@ -62,6 +62,7 @@
+ #include <core/action.h>
+ #include <core/annotations.h>
+ #include <core/fileprinter.h>
++#include <core/latencylog.h>
+ #include <core/movie.h>
+ #include <core/page.h>
+ #include <core/pagetransition.h>
+@@ -1632,10 +1633,10 @@ QImage PDFGenerator::image(Okular::PixmapRequest *request)
+     bool genObjectRects = !rectsGenerated.at(page->sourceNumber());
+ 
+     // 0. LOCK [waits for the thread end]
+-    userMutex()->lock();
++    Okular::LatencyLog::lock(userMutex(), QStringLiteral("render page %1 %2x%3").arg(page->number()).arg(request->width()).arg(request->height()));
+ 
+     if (request->shouldAbortRender()) {
+-        userMutex()->unlock();
++        Okular::LatencyLog::unlock(userMutex());
+         return QImage();
+     }
+ 
+@@ -1694,7 +1695,7 @@ QImage PDFGenerator::image(Okular::PixmapRequest *request)
+     }
+ 
+     // 3. UNLOCK [re-enables shared access]
+-    userMutex()->unlock();
++    Okular::LatencyLog::unlock(userMutex());
+ 
+     return img;
+ }
+@@ -1787,9 +1788,9 @@ Okular::TextPage *PDFGenerator::textPage(Okular::TextRequest *request)
+     // build a TextList...
+     std::vector<std::unique_ptr<Poppler::TextBox>> textList;
+     double pageWidth, pageHeight;
+-    userMutex()->lock();
++    Okular::LatencyLog::lock(userMutex(), QStringLiteral("text extraction page %1").arg(page->number()));
+     if (request->shouldAbortExtraction()) {
+-        userMutex()->unlock();
++        Okular::LatencyLog::unlock(userMutex());
+         return nullptr;
+     }
+     std::unique_ptr<Poppler::Page> pp = pdfdoc->page(page->sourceNumber());
+@@ -1803,7 +1804,7 @@ Okular::TextPage *PDFGenerator::textPage(Okular::TextRequest *request)
+         pageWidth = defaultPageWidth;
+         pageHeight = defaultPageHeight;
+     }
+-    userMutex()->unlock();
++    Okular::LatencyLog::unlock(userMutex());
+ 
+     if (textList.empty() && request->shouldAbortExtraction()) {
+         return nullptr;
+@@ -2448,7 +2449,8 @@ bool PDFGenerator::save(const QString &fileName, SaveOptions options, QString *e
+         pdfConv->setPDFOptions(pdfConv->pdfOptions() | Poppler::PDFConverter::WithChanges);
+     }
+ 
+-    QMutexLocker locker(userMutex());
++    const Okular::LatencyLog::Scope latencyScope("write PDF to disk");
++    Okular::LatencyLog::MutexLocker locker(userMutex(), "save");
+ 
+     QHashIterator<Okular::Annotation *, Poppler::Annotation *> it(annotationsOnOpenHash);
+     while (it.hasNext()) {
+diff --git a/part/pageview.cpp b/part/pageview.cpp
+index ba6e9c8..9345a64 100644
+--- a/part/pageview.cpp
++++ b/part/pageview.cpp
+@@ -26,6 +26,7 @@
+ #include <QDesktopServices>
+ #include <QElapsedTimer>
+ #include <QEvent>
++#include <QScopeGuard>
+ #include <QFrame>
+ #include <QGestureEvent>
+ #include <QHBoxLayout>
+@@ -98,6 +99,7 @@
+ #include "core/document_p.h"
+ #include "core/form.h"
+ #include "core/generator.h"
++#include "core/latencylog.h"
+ #include "core/misc.h"
+ #include "core/movie.h"
+ #include "core/page.h"
+@@ -1864,6 +1866,7 @@ void PageView::notifyPageAnnotationsChanged(int pageNumber, quint64 revision)
+ 
+ void PageView::notifyPagePixmapChanged(int pageNumber, quint64 revision)
+ {
++    Okular::LatencyLog::pageImageDelivered(pageNumber, revision);
+     notifyPageChanged(pageNumber, DocumentObserver::Pixmap);
+     d->annotator->pendingFreehandPixmapChanged(pageNumber, revision);
+ }
+@@ -2156,6 +2159,9 @@ bool PageView::nativeGestureEvent(QNativeGestureEvent *event)
+ 
+ void PageView::paintEvent(QPaintEvent *pe)
+ {
++    QElapsedTimer paintTimer;
++    paintTimer.start();
++    const auto logPaint = qScopeGuard([&paintTimer] { Okular::LatencyLog::painted(paintTimer.elapsed()); });
+     const QPoint areaPos = contentAreaPosition();
+     // create the rect into contents from the clipped screen rect
+     QRect viewportRect = viewport()->rect();
+diff --git a/part/pageviewannotator.cpp b/part/pageviewannotator.cpp
+index 75a2cd2..53b1082 100644
+--- a/part/pageviewannotator.cpp
++++ b/part/pageviewannotator.cpp
+@@ -45,6 +45,7 @@
+ #include "core/annotations.h"
+ #include "core/area.h"
+ #include "core/document.h"
++#include "core/latencylog.h"
+ #include "core/page.h"
+ #include "core/signatureutils.h"
+ #include "editannottooldialog.h"
+@@ -2262,6 +2263,7 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
+             m_document->addPageAnnotation(m_lockedItem->pageNumber(), annotation);
+             if (dynamic_cast<Okular::InkAnnotation *>(annotation)) {
+                 pendingFreehandAnnotationName = annotation->uniqueName();
++                Okular::LatencyLog::strokeCommitted(m_lockedItem->pageNumber(), m_document->page(m_lockedItem->pageNumber())->annotationGeneration());
+             }
+ 
+             if (auto *textAnnotation = dynamic_cast<Okular::TextAnnotation *>(annotation);
+@@ -2362,20 +2364,24 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
+                     return;
+                 }
+                 const QRect repaintRect = it->rect;
++                Okular::LatencyLog::write("LATE", QStringLiteral("page %1: no page image 5s after a stroke, removing its preview").arg(it->pageNumber));
+                 m_pendingFreehandHandoffs.erase(it);
+                 timeout->deleteLater();
+                 m_pageView->viewport()->update(repaintRect.translated(-m_pageView->contentAreaPosition()));
+             });
+             handoff.timeout->start(5000);
+-            // Self-healing: the stroke is only painted here until the page render that contains it arrives. If that has not
+-            // happened after a while (the render was superseded or dropped), ask for a fresh one instead of letting the
+-            // stroke vanish when the timeout above fires.
+-            QTimer::singleShot(1500, this, [this, id = handoff.id] {
++            // Self-healing: the stroke is only painted here until the page render that contains it arrives. If that render
++            // was dropped, ask for a fresh one. While one is still queued or running, asking again would only make a
++            // slow machine render the page twice. The timer goes away together with the timeout above.
++            auto *retry = new QTimer(handoff.timeout);
++            connect(retry, &QTimer::timeout, this, [this, id = handoff.id] {
+                 const auto it = std::find_if(m_pendingFreehandHandoffs.cbegin(), m_pendingFreehandHandoffs.cend(), [id](const PendingFreehandHandoff &entry) { return entry.id == id; });
+-                if (it != m_pendingFreehandHandoffs.cend()) {
++                if (it != m_pendingFreehandHandoffs.cend() && !m_document->hasPendingPixmapRequest(m_pageView, it->pageNumber)) {
++                    Okular::LatencyLog::write("RETRY", QStringLiteral("page %1: render was dropped, asking again").arg(it->pageNumber));
+                     m_document->refreshPixmaps(it->pageNumber);
+                 }
+             });
++            retry->start(1500);
+             m_pendingFreehandHandoffs.push_back(std::move(handoff));
+         }
+ 
+@@ -2403,6 +2409,7 @@ QRect PageViewAnnotator::routeMouseEvent(QMouseEvent *e, PageViewItem *item)
+     // figure out the event type and button
+     AnnotatorEngine::decodeEvent(e, &eventType, &button);
+     modifiers.pressure = pressure;
++    Okular::LatencyLog::penEvent("mouse", e->type(), e->timestamp());
+ 
+     // Constrain angle if action checked XOR shift button pressed.
+     modifiers.constrainRatioAndAngle = (bool(constrainRatioAndAngleActive()) != bool(e->modifiers() & Qt::ShiftModifier));
+@@ -2435,6 +2442,7 @@ QRect PageViewAnnotator::routeTabletEvent(QTabletEvent *e, PageViewItem *item, c
+ 
+     AnnotatorEngine::decodeEvent(e, &eventType, &button, &pressure);
+     modifiers.pressure = pressure;
++    Okular::LatencyLog::penEvent("tablet", e->type(), e->timestamp());
+     modifiers.constrainRatioAndAngle = (bool(constrainRatioAndAngleActive()) != bool(e->modifiers() & Qt::ShiftModifier));
+ 
+     const QPointF globalPosF = e->globalPosition();
+diff --git a/part/part.cpp b/part/part.cpp
+index a03bd16..1c98752 100644
+--- a/part/part.cpp
++++ b/part/part.cpp
+@@ -69,6 +69,7 @@
+ #include <QStandardPaths>
+ #include <QTemporaryFile>
+ #include <QElapsedTimer>
++#include <QTabletEvent>
+ #include <QTimer>
+ #include <QUuid>
+ #include <QToolButton>
+@@ -122,6 +123,7 @@
+ #include "core/document_p.h"
+ #include "core/form.h"
+ #include "core/generator.h"
++#include "core/latencylog.h"
+ #include "core/page.h"
+ #include "core/printoptionswidget.h"
+ #include "drawingtoolactions.h"
+@@ -3302,6 +3304,7 @@ static bool copyFileAtomically(const QString &sourcePath, const QString &destina
+ 
+ bool Part::saveAs(const QUrl &saveUrl, SaveAsFlags flags)
+ {
++    const Okular::LatencyLog::Scope latencyScope("save", 20);
+     // Captured before the backing file is swapped to saveUrl below
+     const bool wasUntitled = m_untitledDocument;
+     const QString untitledTempPath = m_untitledTempPath;
+@@ -3707,16 +3710,20 @@ void Part::slotAutoSave()
+         return;
+     }
+ 
+-    // Never interrupt the user: not while a button is held (drag, stroke, shape), not within 2 s of the last input,
++    // Never interrupt the user: not while a button is held (drag, stroke, shape), not within 5 s of the last input,
+     // and not while a dialog is open. Try again shortly instead of waiting for the next full interval.
+-    const bool busy = QGuiApplication::mouseButtons() != Qt::NoButton || (m_lastUserInteraction.isValid() && m_lastUserInteraction.elapsed() < 2000) || QApplication::activeModalWidget();
++    const bool busy = QGuiApplication::mouseButtons() != Qt::NoButton || (m_lastUserInteraction.isValid() && m_lastUserInteraction.elapsed() < 5000) || QApplication::activeModalWidget();
+     if (busy) {
+         m_autoSaveRetryTimer->start(2500);
+         return;
+     }
+ 
+     m_autoSaveInProgress = true;
+-    saveFile(); // same code path as Ctrl+S: temp file, atomic copy, backing-file swap, history marked clean
++    Okular::LatencyLog::write("AUTOSAVE", QStringLiteral("starting, %1 pages, file size %2 bytes").arg(m_document->pages()).arg(QFileInfo(localFilePath()).size()));
++    {
++        const Okular::LatencyLog::Scope latencyScope("autosave", 0);
++        saveFile(); // same code path as Ctrl+S: temp file, atomic copy, backing-file swap, history marked clean
++    }
+     m_autoSaveInProgress = false;
+ }
+ 
+@@ -4633,7 +4640,12 @@ bool Part::eventFilter(QObject *watched, QEvent *event)
+     case QEvent::TabletPress:
+     case QEvent::TabletRelease:
+     case QEvent::KeyPress:
++    case QEvent::TabletMove:
+     case QEvent::Wheel:
++        // a long stroke must count as activity all along; a pen merely hovering must not hold autosave off
++        if (event->type() == QEvent::TabletMove && static_cast<QTabletEvent *>(event)->buttons() == Qt::NoButton) {
++            break;
++        }
+         if (watched == m_pageView || watched == m_pageView->viewport()) {
+             m_lastUserInteraction.restart();
+         }
+diff --git a/shell/CMakeLists.txt b/shell/CMakeLists.txt
+index 5b957cb..613ebc3 100644
+--- a/shell/CMakeLists.txt
++++ b/shell/CMakeLists.txt
+@@ -23,7 +23,7 @@ ki18n_wrap_ui(charta_SRCS
+ 
+ add_executable(charta ${charta_SRCS})
+ 
+-target_link_libraries(charta KF6::I18n KF6::Parts KF6::WindowSystem KF6::Crash KF6::IconThemes KF6::KIOGui)
++target_link_libraries(charta chartacore KF6::I18n KF6::Parts KF6::WindowSystem KF6::Crash KF6::IconThemes KF6::KIOGui)
+ if (TARGET Qt6::DBus)
+     target_link_libraries(charta Qt6::DBus)
+ endif()
+diff --git a/shell/main.cpp b/shell/main.cpp
+index 9af9815..aff6a08 100644
+--- a/shell/main.cpp
++++ b/shell/main.cpp
+@@ -19,7 +19,11 @@
+ #include <KLocalizedString>
+ #include <KMessageBox>
+ #include <KWindowSystem>
++#include "core/latencylog.h"
++
+ #include <QApplication>
++#include <QElapsedTimer>
++#include <QThread>
+ #include <QCommandLineOption>
+ #include <QCommandLineParser>
+ #include <QDir>
+@@ -66,6 +70,33 @@ protected:
+     }
+ };
+ 
++namespace
++{
++// Times every event the GUI thread handles, so that whatever blocks it shows up in the latency log.
++class LatencyApplication : public QApplication
++{
++public:
++    using QApplication::QApplication;
++
++    bool notify(QObject *receiver, QEvent *event) override
++    {
++        if (!Okular::LatencyLog::enabled() || QThread::currentThread() != thread()) {
++            return QApplication::notify(receiver, event);
++        }
++        // read these first: the event may delete the receiver
++        const char *className = receiver->metaObject()->className();
++        const int type = event->type();
++        QElapsedTimer timer;
++        timer.start();
++        const bool result = QApplication::notify(receiver, event);
++        if (timer.elapsed() >= 50) {
++            Okular::LatencyLog::write("SLOW-EVENT", QStringLiteral("event type %1 for %2 took %3ms").arg(type).arg(QLatin1String(className)).arg(timer.elapsed()));
++        }
++        return result;
++    }
++};
++}
++
+ int main(int argc, char **argv)
+ {
+     QStringList pluginPaths;
+@@ -87,7 +118,8 @@ int main(int argc, char **argv)
+ 
+     QCoreApplication::setAttribute(Qt::AA_CompressTabletEvents);
+ 
+-    QApplication app(argc, argv);
++    LatencyApplication app(argc, argv);
++    Okular::LatencyLog::start();
+ 
+     /**
+      * Install event filter to handle macOS file opening.
