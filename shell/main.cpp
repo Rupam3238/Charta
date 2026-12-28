@@ -21,7 +21,16 @@
 #include <KWindowSystem>
 #include "core/latencylog.h"
 
+#include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QScreen>
+#include <QSysInfo>
+#include <QToolButton>
+#include <QToolTip>
+#include <QWindow>
 #include <QElapsedTimer>
 #include <QThread>
 #include <QCommandLineOption>
@@ -83,18 +92,87 @@ public:
         if (!Okular::LatencyLog::enabled() || QThread::currentThread() != thread()) {
             return QApplication::notify(receiver, event);
         }
+        record(receiver, event);
         // read these first: the event may delete the receiver
         const char *className = receiver->metaObject()->className();
         const int type = event->type();
+        const quint64 beats = Okular::LatencyLog::heartbeatCount();
         QElapsedTimer timer;
         timer.start();
         const bool result = QApplication::notify(receiver, event);
         if (timer.elapsed() >= 50) {
-            Okular::LatencyLog::write("SLOW-EVENT", QStringLiteral("event type %1 for %2 took %3ms").arg(type).arg(QLatin1String(className)).arg(timer.elapsed()));
+            // a menu or dialog runs its own event loop inside the event: slow to return, but not frozen
+            const bool loopRan = Okular::LatencyLog::heartbeatCount() - beats > 1;
+            Okular::LatencyLog::write("SLOW-EVENT",
+                                      QStringLiteral("event type %1 for %2 took %3ms%4")
+                                          .arg(type)
+                                          .arg(QLatin1String(className))
+                                          .arg(timer.elapsed())
+                                          .arg(loopRan ? QStringLiteral(" (not frozen: menu or dialog open)") : QString()));
         }
         return result;
     }
+
+private:
+    // What the user did, by internal names only: never typed text, menu texts or file names
+    void record(QObject *receiver, QEvent *event)
+    {
+        using Okular::LatencyLog::write;
+        switch (event->type()) {
+        case QEvent::Shortcut:
+            if (const auto *action = qobject_cast<QAction *>(receiver)) {
+                write("ACTION", QStringLiteral("shortcut %1").arg(action->objectName()));
+            }
+            break;
+        case QEvent::MouseButtonRelease:
+            if (const auto *button = qobject_cast<QAbstractButton *>(receiver)) {
+                const auto *toolButton = qobject_cast<const QToolButton *>(button);
+                const QString name = toolButton && toolButton->defaultAction() ? toolButton->defaultAction()->objectName() : button->objectName();
+                write("ACTION", QStringLiteral("button %1 %2").arg(QLatin1String(button->metaObject()->className()), name));
+            } else if (const auto *menu = qobject_cast<QMenu *>(receiver)) {
+                if (const QAction *action = menu->activeAction()) {
+                    write("ACTION", QStringLiteral("menu %1").arg(action->objectName()));
+                }
+            }
+            break;
+        case QEvent::Show:
+            if (receiver->inherits("QDialog")) {
+                write("DIALOG", QLatin1String(receiver->metaObject()->className()));
+            }
+            break;
+        case QEvent::Wheel:
+            if (receiver->isWindowType()) {
+                Okular::LatencyLog::inputReceived("scroll");
+            }
+            break;
+        case QEvent::KeyPress: {
+            if (receiver->isWindowType()) {
+                Okular::LatencyLog::inputReceived("key press"); // which key is not recorded
+            }
+            // Ctrl+Shift+L: "something just went wrong", save a report
+            const auto *key = static_cast<QKeyEvent *>(event);
+            auto *window = qobject_cast<QWindow *>(receiver);
+            if (window && !key->isAutoRepeat() && key->key() == Qt::Key_L && key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
+                const QString path = Okular::LatencyLog::exportReport();
+                QToolTip::showText(window->geometry().center(), path.isEmpty() ? QStringLiteral("Could not save the report") : QStringLiteral("Report saved: %1").arg(path), nullptr, {}, 6000);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
 };
+
+QString environmentDescription()
+{
+    QString screens;
+    for (const QScreen *screen : QGuiApplication::screens()) {
+        screens += QStringLiteral(" screen[%1x%2 scale=%3 %4Hz]").arg(screen->size().width()).arg(screen->size().height()).arg(screen->devicePixelRatio()).arg(screen->refreshRate());
+    }
+    return QStringLiteral("Charta %1, Qt %2, %3, kernel %4, %5, platform=%6 desktop=%7%8")
+        .arg(QCoreApplication::applicationVersion(), QString::fromLatin1(qVersion()), QSysInfo::prettyProductName(), QSysInfo::kernelVersion(), QSysInfo::currentCpuArchitecture(), QGuiApplication::platformName(), qEnvironmentVariable("XDG_CURRENT_DESKTOP"), screens);
+}
 }
 
 int main(int argc, char **argv)
@@ -120,6 +198,9 @@ int main(int argc, char **argv)
 
     LatencyApplication app(argc, argv);
     Okular::LatencyLog::start();
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app, [](Qt::ApplicationState state) {
+        Okular::LatencyLog::write("APP", state == Qt::ApplicationActive ? QStringLiteral("switched to Charta") : QStringLiteral("switched away or minimised"));
+    });
 
     /**
      * Install event filter to handle macOS file opening.
@@ -146,6 +227,7 @@ int main(int argc, char **argv)
 
     KAboutData aboutData = okularAboutData();
     KAboutData::setApplicationData(aboutData);
+    Okular::LatencyLog::setEnvironment(environmentDescription());
     // set icon for shells which do not use desktop file metadata
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/branding/charta.svg")));
 

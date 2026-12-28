@@ -7,6 +7,7 @@
 
 #include "core/observer.h"
 
+#include <QSet>
 #include <QWidget>
 
 class PageView;
@@ -33,6 +34,8 @@ public:
 private:
     void scheduleRebuild();
     void rebuild();
+    void updatePage(int pageNumber);
+    void fillItem(QTreeWidgetItem *item, Okular::Annotation *annotation, int pageNumber, bool isNew) const;
     void activateItem(QTreeWidgetItem *item);
     void syncSelectionToPageView();
     void renameCurrentLayer();
@@ -47,6 +50,7 @@ private:
     QString m_selectionLayerName;
     bool m_syncingSelection = false;
     bool m_rebuildScheduled = false;
+    QSet<int> m_changedPages;
 };
 
 #endif

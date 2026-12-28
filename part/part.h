@@ -486,11 +486,9 @@ private:
     QString m_watchedFilePath, m_watchedFileSymlinkTarget;
     QTimer *m_dirtyHandler;
 
-    // Periodic autosave: runs only when the document is modified and the user is idle, never shows a dialog.
+    // Autosave: runs when the application is switched away from or minimised, never shows a dialog.
     bool canAutoSaveNow() const;
     QTimer *m_autoSaveTimer = nullptr;
-    QTimer *m_autoSaveRetryTimer = nullptr;
-    QElapsedTimer m_lastUserInteraction;
     bool m_autoSaveInProgress = false;
     int m_saveDepth = 0;
 

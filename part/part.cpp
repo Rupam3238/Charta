@@ -69,7 +69,6 @@
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QElapsedTimer>
-#include <QTabletEvent>
 #include <QTimer>
 #include <QUuid>
 #include <QToolButton>
@@ -1114,15 +1113,18 @@ Part::Part(QObject *parent, const QVariantList &args)
     m_dirtyHandler->setSingleShot(true);
     connect(m_dirtyHandler, &QTimer::timeout, this, [this] { slotAttemptReload(); });
 
+    // Autosave runs when the user switches away from Charta or minimises it, never while they are working in it:
+    // writing and reloading a large PDF freezes the window for seconds.
     m_autoSaveTimer = new QTimer(this);
+    m_autoSaveTimer->setSingleShot(true);
     connect(m_autoSaveTimer, &QTimer::timeout, this, &Part::slotAutoSave);
-    m_autoSaveRetryTimer = new QTimer(this);
-    m_autoSaveRetryTimer->setSingleShot(true);
-    connect(m_autoSaveRetryTimer, &QTimer::timeout, this, &Part::slotAutoSave);
-    m_lastUserInteraction.start();
-    // Only used to learn when the user last interacted with the document view
-    m_pageView->installEventFilter(this);
-    m_pageView->viewport()->installEventFilter(this);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive) {
+            m_autoSaveTimer->stop();
+        } else {
+            m_autoSaveTimer->start(1000); // ignores focus that only flickers away
+        }
+    });
 
     m_maxRecentItems = Okular::Settings::maxRecentItems();
 
@@ -3710,11 +3712,12 @@ void Part::slotAutoSave()
         return;
     }
 
-    // Never interrupt the user: not while a button is held (drag, stroke, shape), not within 5 s of the last input,
-    // and not while a dialog is open. Try again shortly instead of waiting for the next full interval.
-    const bool busy = QGuiApplication::mouseButtons() != Qt::NoButton || (m_lastUserInteraction.isValid() && m_lastUserInteraction.elapsed() < 5000) || QApplication::activeModalWidget();
-    if (busy) {
-        m_autoSaveRetryTimer->start(2500);
+    if (QGuiApplication::applicationState() == Qt::ApplicationActive) {
+        return; // the user is back
+    }
+    // Not in the middle of a drag, and not under an open dialog
+    if (QGuiApplication::mouseButtons() != Qt::NoButton || QApplication::activeModalWidget()) {
+        m_autoSaveTimer->start(2500);
         return;
     }
 
@@ -3722,7 +3725,8 @@ void Part::slotAutoSave()
     Okular::LatencyLog::write("AUTOSAVE", QStringLiteral("starting, %1 pages, file size %2 bytes").arg(m_document->pages()).arg(QFileInfo(localFilePath()).size()));
     {
         const Okular::LatencyLog::Scope latencyScope("autosave", 0);
-        saveFile(); // same code path as Ctrl+S: temp file, atomic copy, backing-file swap, history marked clean
+        const bool saved = saveFile(); // same code path as Ctrl+S: temp file, atomic copy, backing-file swap, history marked clean
+        Okular::LatencyLog::write("AUTOSAVE", saved ? QStringLiteral("saved") : QStringLiteral("FAILED"));
     }
     m_autoSaveInProgress = false;
 }
@@ -3831,16 +3835,6 @@ void Part::slotNewConfig()
 
     // Watch File
     setWatchFileModeEnabled(Okular::Settings::watchFile());
-
-    // Autosave
-    if (m_autoSaveTimer) {
-        if (Okular::Settings::autoSaveEnabled()) {
-            m_autoSaveTimer->start(Okular::Settings::autoSaveIntervalSeconds() * 1000);
-        } else {
-            m_autoSaveTimer->stop();
-            m_autoSaveRetryTimer->stop();
-        }
-    }
 
     // Main View (pageView)
     m_pageView->reparseConfig();
@@ -4635,21 +4629,6 @@ void Part::rebuildBookmarkMenu(bool unplugActions)
 bool Part::eventFilter(QObject *watched, QEvent *event)
 {
     switch (event->type()) {
-    case QEvent::MouseButtonPress:
-    case QEvent::MouseButtonRelease:
-    case QEvent::TabletPress:
-    case QEvent::TabletRelease:
-    case QEvent::KeyPress:
-    case QEvent::TabletMove:
-    case QEvent::Wheel:
-        // a long stroke must count as activity all along; a pen merely hovering must not hold autosave off
-        if (event->type() == QEvent::TabletMove && static_cast<QTabletEvent *>(event)->buttons() == Qt::NoButton) {
-            break;
-        }
-        if (watched == m_pageView || watched == m_pageView->viewport()) {
-            m_lastUserInteraction.restart();
-        }
-        break; // never consume
     case QEvent::ContextMenu: {
         // context menu events also reach the other widgets this part filters (page view, main window...),
         // for example when they bubble up from a child that ignored them: only menus are handled here

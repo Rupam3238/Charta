@@ -12,6 +12,7 @@
 
 #include "area.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QMutex>
 #include <QSet>
@@ -87,6 +88,7 @@ public:
     int mWidth;
     int mHeight;
     int mPriority;
+    QElapsedTimer mTiming; // for the latency log: time queued, then time rendering
     int mFeatures;
     quint64 mAnnotationGeneration = 0;
     bool mForce : 1;

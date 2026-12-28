@@ -6,6 +6,7 @@
 
 #include "core/annotations.h"
 #include "core/document.h"
+#include "core/latencylog.h"
 #include "core/page.h"
 #include "gui/guiutils.h"
 #include "pageview.h"
@@ -131,10 +132,87 @@ void AnnotationLayersWidget::notifySetup(const QList<Okular::Page *> &, int)
     scheduleRebuild();
 }
 
-void AnnotationLayersWidget::notifyPageChanged(int, int flags)
+void AnnotationLayersWidget::notifyPageChanged(int page, int flags)
 {
-    if (flags & Okular::DocumentObserver::Annotations) {
-        scheduleRebuild();
+    if (!(flags & Okular::DocumentObserver::Annotations)) {
+        return;
+    }
+    // Rebuilding the whole tree after every stroke gets slower with every annotation in the document
+    const bool scheduled = !m_changedPages.isEmpty();
+    m_changedPages.insert(page);
+    if (!scheduled) {
+        QTimer::singleShot(0, this, [this] {
+            const QSet<int> pages = std::exchange(m_changedPages, {});
+            if (m_rebuildScheduled) {
+                return; // a full rebuild is coming anyway
+            }
+            for (int changed : pages) {
+                updatePage(changed);
+            }
+        });
+    }
+}
+
+void AnnotationLayersWidget::fillItem(QTreeWidgetItem *item, Okular::Annotation *annotation, int pageNumber, bool isNew) const
+{
+    const QString contents = annotation->contents().simplified();
+    const QString text = i18n("Page %1: %2", pageNumber + 1, contents.isEmpty() ? GuiUtils::captionForAnnotation(annotation) : contents);
+    if (!isNew && item->text(0) == text) {
+        return;
+    }
+    item->setText(0, text);
+    item->setData(0, ItemTypeRole, AnnotationItem);
+    item->setData(0, AnnotationPointerRole, QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(annotation)));
+    item->setData(0, PageNumberRole, pageNumber);
+    item->setToolTip(0, GuiUtils::prettyToolTip(annotation));
+}
+
+// The annotations of a layer are listed in page order, so one page's items are a contiguous run
+void AnnotationLayersWidget::updatePage(int pageNumber)
+{
+    const Okular::LatencyLog::Scope latencyScope("layers panel page update");
+    const Okular::Page *page = m_document->page(pageNumber);
+    if (!page) {
+        return;
+    }
+    const QSignalBlocker blocker(m_tree);
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *layerItem = m_tree->topLevelItem(i);
+        if (layerItem->data(0, ItemTypeRole).toInt() != LayerItem) {
+            continue;
+        }
+        const QString layerName = layerItem->data(0, Qt::UserRole + 3).toString();
+
+        int low = 0;
+        int high = layerItem->childCount();
+        while (low < high) {
+            const int middle = (low + high) / 2;
+            if (layerItem->child(middle)->data(0, PageNumberRole).toInt() < pageNumber) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        int row = low;
+        for (Okular::Annotation *annotation : page->annotations()) {
+            if (annotation->subType() == Okular::Annotation::AWidget || annotation->layerName() != layerName) {
+                continue;
+            }
+            QTreeWidgetItem *item = row < layerItem->childCount() ? layerItem->child(row) : nullptr;
+            const bool same = item && reinterpret_cast<Okular::Annotation *>(item->data(0, AnnotationPointerRole).value<quintptr>()) == annotation;
+            if (same) {
+                fillItem(item, annotation, pageNumber, false);
+            } else {
+                item = new QTreeWidgetItem;
+                fillItem(item, annotation, pageNumber, true);
+                layerItem->insertChild(row, item);
+            }
+            ++row;
+        }
+        while (row < layerItem->childCount() && layerItem->child(row)->data(0, PageNumberRole).toInt() == pageNumber) {
+            delete layerItem->takeChild(row);
+        }
     }
 }
 
@@ -152,6 +230,7 @@ void AnnotationLayersWidget::scheduleRebuild()
 
 void AnnotationLayersWidget::rebuild()
 {
+    const Okular::LatencyLog::Scope latencyScope("layers panel full rebuild");
     QSet<QString> expandedLayers;
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
         QTreeWidgetItem *item = m_tree->topLevelItem(i);
@@ -192,12 +271,7 @@ void AnnotationLayersWidget::rebuild()
             if (!parent) {
                 continue;
             }
-            const QString text = annotation->contents().simplified().isEmpty() ? GuiUtils::captionForAnnotation(annotation) : annotation->contents().simplified();
-            auto *item = new QTreeWidgetItem(parent, {i18n("Page %1: %2", pageNumber + 1, text)});
-            item->setData(0, ItemTypeRole, AnnotationItem);
-            item->setData(0, AnnotationPointerRole, QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(annotation)));
-            item->setData(0, PageNumberRole, static_cast<int>(pageNumber));
-            item->setToolTip(0, GuiUtils::prettyToolTip(annotation));
+            fillItem(new QTreeWidgetItem(parent), annotation, static_cast<int>(pageNumber), true);
         }
     }
 

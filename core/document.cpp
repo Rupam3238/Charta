@@ -1714,6 +1714,12 @@ void DocumentPrivate::sendGeneratorPixmapRequest()
         // we can not really know if the generator can do async requests
         m_executingPixmapRequests.push_back(request);
         m_pixmapRequestsMutex.unlock();
+        const qint64 queued = request->d->mTiming.isValid() ? request->d->mTiming.restart() : 0;
+        if (!request->d->mTiming.isValid()) {
+            request->d->mTiming.start();
+        }
+        LatencyLog::measure("render queue wait", queued);
+        LatencyLog::write("RENDER-QUEUE", QStringLiteral("page %1 waited %2ms, %3 more queued").arg(request->pageNumber()).arg(queued).arg(m_pixmapRequestsStack.size()));
         LatencyLog::write("RENDER-START",
                           QStringLiteral("page %1 %2x%3 for %4 preload=%5 forced=%6 tile=%7 revision=%8")
                               .arg(request->pageNumber())
@@ -1885,6 +1891,7 @@ void DocumentPrivate::doContinueDirectionMatchSearch(DoContinueDirectionMatchSea
             search->isCurrentlySearching = false;
         }
 
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchStruct->searchID).arg(int(Document::SearchCancelled)));
         Q_EMIT m_parent->searchFinished(searchStruct->searchID, Document::SearchCancelled);
         delete searchStruct->pagesToNotify;
         delete searchStruct;
@@ -1983,8 +1990,10 @@ void DocumentPrivate::doProcessSearchMatch(RegularAreaRect *match, RunningSearch
     }
 
     if (foundAMatch) {
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::MatchFound)));
         Q_EMIT m_parent->searchFinished(searchID, Document::MatchFound);
     } else {
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::NoMatchFound)));
         Q_EMIT m_parent->searchFinished(searchID, Document::NoMatchFound);
     }
 
@@ -2004,6 +2013,7 @@ void DocumentPrivate::doContinueAllDocumentSearch(QSet<int> *pagesToNotify, QHas
             search->isCurrentlySearching = false;
         }
 
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::SearchCancelled)));
         Q_EMIT m_parent->searchFinished(searchID, Document::SearchCancelled);
         for (const Matches &mv : std::as_const(*pageMatches)) {
             qDeleteAll(mv);
@@ -2070,8 +2080,10 @@ void DocumentPrivate::doContinueAllDocumentSearch(QSet<int> *pagesToNotify, QHas
         }
 
         if (foundAMatch) {
+            LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::MatchFound)));
             Q_EMIT m_parent->searchFinished(searchID, Document::MatchFound);
         } else {
+            LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::NoMatchFound)));
             Q_EMIT m_parent->searchFinished(searchID, Document::NoMatchFound);
         }
 
@@ -2093,6 +2105,7 @@ void DocumentPrivate::doContinueGooglesDocumentSearch(QSet<int> *pagesToNotify, 
             search->isCurrentlySearching = false;
         }
 
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::SearchCancelled)));
         Q_EMIT m_parent->searchFinished(searchID, Document::SearchCancelled);
 
         for (Matches &mv : *pageMatches) {
@@ -2192,8 +2205,10 @@ void DocumentPrivate::doContinueGooglesDocumentSearch(QSet<int> *pagesToNotify, 
         }
 
         if (foundAMatch) {
+            LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::MatchFound)));
             Q_EMIT m_parent->searchFinished(searchID, Document::MatchFound);
         } else {
+            LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(Document::NoMatchFound)));
             Q_EMIT m_parent->searchFinished(searchID, Document::NoMatchFound);
         }
 
@@ -2935,6 +2950,9 @@ KPluginMetaData DocumentPrivate::generatorForMimeType(const QMimeType &type, QWi
 
 Document::OpenResult Document::openDocument(const QString &docFile, const QUrl &url, const QMimeType &_mime, const QString &password)
 {
+    const LatencyLog::Scope latencyScope("openDocument", 0);
+    LatencyLog::viewChanged("document open", -1);
+    LatencyLog::write("DOCUMENT", QStringLiteral("opening %1, %2 bytes").arg(_mime.name()).arg(QFileInfo(docFile).size()));
     QMimeDatabase db;
     QMimeType mime = _mime;
     QByteArray filedata;
@@ -3198,6 +3216,7 @@ KXMLGUIClient *Document::guiClient()
 
 void Document::closeDocument()
 {
+    const LatencyLog::Scope latencyScope("closeDocument");
     // check if there's anything to close...
     if (!d->m_generator) {
         return;
@@ -3957,6 +3976,9 @@ bool Document::hasPendingPixmapRequest(const DocumentObserver *observer, int pag
 
 void Document::requestPixmaps(const QList<PixmapRequest *> &requests)
 {
+    for (PixmapRequest *request : requests) {
+        request->d->mTiming.start();
+    }
     requestPixmaps(requests, RemoveAllPrevious);
 }
 
@@ -5076,10 +5098,12 @@ void Document::setNextDocumentDestination(const QString &namedDestination)
 
 void Document::searchText(int searchID, const QString &text, bool fromStart, Qt::CaseSensitivity caseSensitivity, SearchType type, bool moveViewport, const QColor &color)
 {
+    LatencyLog::write("SEARCH", QStringLiteral("search %1 started over %2 pages").arg(searchID).arg(pages()));
     d->m_searchCancelled = false;
 
     // safety checks: don't perform searches on empty or unsearchable docs
     if (!d->m_generator || !d->m_generator->hasFeature(Generator::TextExtraction) || d->m_pagesVector.isEmpty()) {
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(NoMatchFound)));
         Q_EMIT searchFinished(searchID, NoMatchFound);
         return;
     }
@@ -5176,6 +5200,7 @@ void Document::continueSearch(int searchID)
     // check if searchID is present in runningSearches
     auto it = d->m_searches.constFind(searchID);
     if (it == d->m_searches.constEnd()) {
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(NoMatchFound)));
         Q_EMIT searchFinished(searchID, NoMatchFound);
         return;
     }
@@ -5192,6 +5217,7 @@ void Document::continueSearch(int searchID, SearchType type)
     // check if searchID is present in runningSearches
     auto it = d->m_searches.constFind(searchID);
     if (it == d->m_searches.constEnd()) {
+        LatencyLog::write("SEARCH", QStringLiteral("search %1 finished, status %2").arg(searchID).arg(int(NoMatchFound)));
         Q_EMIT searchFinished(searchID, NoMatchFound);
         return;
     }
@@ -6967,7 +6993,7 @@ void DocumentPrivate::requestDone(PixmapRequest *req)
     }
 #endif
 
-    LatencyLog::write("RENDER-END", QStringLiteral("page %1 for %2 revision=%3 aborted=%4").arg(req->pageNumber()).arg(observerName(req->observer())).arg(req->annotationGeneration()).arg(req->shouldAbortRender()));
+    LatencyLog::write("RENDER-END", QStringLiteral("page %1 for %2 revision=%3 took=%5ms aborted=%4").arg(req->pageNumber()).arg(observerName(req->observer())).arg(req->annotationGeneration()).arg(req->shouldAbortRender()).arg(req->d->mTiming.isValid() ? req->d->mTiming.elapsed() : -1));
 
     if (!req->shouldAbortRender()) {
         // [MEM] 1.1 find and remove a previous entry for the same page and id

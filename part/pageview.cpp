@@ -1914,6 +1914,8 @@ bool PageView::canUnloadPixmap(int pageNumber) const
 
 void PageView::notifyCurrentPageChanged(int previous, int current)
 {
+    Okular::LatencyLog::viewChanged("page change", current);
+    Okular::LatencyLog::write("PAGE", QStringLiteral("%1 -> %2 of %3").arg(previous).arg(current).arg(d->document->pages()));
     if (previous != -1) {
         PageViewItem *item = d->items.at(previous);
         if (item) {
@@ -4124,6 +4126,7 @@ static QString makePrettyZoomString(double value)
 
 void PageView::updateZoom(ZoomMode newZoomMode)
 {
+    const auto logZoom = qScopeGuard([this] { Okular::LatencyLog::viewChanged("zoom", -1); Okular::LatencyLog::write("ZOOM", QStringLiteral("mode %1 factor %2").arg(int(d->zoomMode)).arg(d->zoomFactor)); });
     if (newZoomMode == ZoomFixed) {
         if (d->aZoom->currentItem() == 0) {
             newZoomMode = ZoomFitWidth;

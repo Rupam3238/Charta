@@ -2606,6 +2606,7 @@ void PageViewAnnotator::selectQuickTool(int toolId)
 
 void PageViewAnnotator::selectTool(AnnotationTools *toolsDefinition, int toolId)
 {
+    Okular::LatencyLog::write("TOOL", QStringLiteral("selected tool %1 (-1 is none)").arg(toolId));
     if (m_temporaryPreviousEngine) {
         endTemporaryEraser(true);
     }

@@ -27,6 +27,12 @@ namespace Okular::LatencyLog
 CHARTACORE_EXPORT void start();
 CHARTACORE_EXPORT bool enabled();
 CHARTACORE_EXPORT QString filePath();
+/** Copies the log to a new file in ~/charta-reports and returns its path, or an empty string on failure. */
+CHARTACORE_EXPORT QString exportReport();
+/** Goes up while the GUI event loop runs; unchanged across a slow event means the window really was frozen. */
+CHARTACORE_EXPORT quint64 heartbeatCount();
+/** A line describing the machine and build, repeated in the log because old lines are pruned. */
+CHARTACORE_EXPORT void setEnvironment(const QString &description);
 CHARTACORE_EXPORT void write(const char *category, const QString &message);
 
 /** A pen or mouse event that reached the drawing tool. @p timestamp is QInputEvent::timestamp(). */
@@ -37,6 +43,13 @@ CHARTACORE_EXPORT void strokeCommitted(int page, quint64 revision);
 CHARTACORE_EXPORT void pageImageDelivered(int page, quint64 revision);
 /** The page view finished painting. */
 CHARTACORE_EXPORT void painted(qint64 milliseconds);
+
+/** Adds a duration to the statistics that are summarised every 30 seconds. */
+CHARTACORE_EXPORT void measure(const char *metric, qint64 milliseconds);
+/** A scroll or key press arrived; the time until the page view next paints is measured. */
+CHARTACORE_EXPORT void inputReceived(const char *kind);
+/** The view was asked to show something else; times the next paint and the new image of @p page (-1: any page). */
+CHARTACORE_EXPORT void viewChanged(const char *what, int page);
 
 /** Names what the GUI thread is doing (shown in stall reports) and logs it if it takes too long. */
 class CHARTACORE_EXPORT Scope

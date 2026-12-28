@@ -7,6 +7,7 @@
 
 #include "settings.h"
 
+#include <QSignalBlocker>
 #include <QStringList>
 #include <algorithm>
 
@@ -64,7 +65,13 @@ void addRecentColor(const QColor &color)
     }
     if (Settings::recentAnnotationColors() != values) {
         Settings::setRecentAnnotationColors(values);
-        Settings::self()->save();
+        // This runs while the pen is in use. A plain save() announces configChanged, which makes the whole application
+        // reload its settings, and that waits for the page render in progress. Only the colour lists need to know.
+        {
+            const QSignalBlocker blocker(Settings::self());
+            Settings::self()->save();
+        }
+        Q_EMIT Settings::self()->recentAnnotationColorsChanged();
     }
 }
 
