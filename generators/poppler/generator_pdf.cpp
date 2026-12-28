@@ -19,6 +19,7 @@
 #include <qpdf/QPDFOutlineObjectHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
+#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDFWriter.hh>
 #endif
 
@@ -363,8 +364,11 @@ static bool writeAnnotationLayerData(const QString &fileName,
         }
 
         QPDFWriter writer(pdf, QFile::encodeName(temporaryFileName).constData());
-        writer.setStreamDataMode(qpdf_s_preserve);
-        writer.setObjectStreamMode(qpdf_o_preserve);
+        Pl_Flate::setCompressionLevel(1); // the fastest level: saving must not cost more CPU than it has to
+        writer.setStreamDataMode(qpdf_s_compress);
+        // Ink strokes are long lists of numbers. Compressed object streams keep them from making the file, and with it
+        // every later save and reload, several times larger than needed.
+        writer.setObjectStreamMode(qpdf_o_generate);
         writer.write();
     } catch (const std::exception &exception) {
         QFile::remove(temporaryFileName);
@@ -2731,8 +2735,11 @@ bool PDFGenerator::applyPageLayout(const QString &fileName, const QList<PageLayo
 
         {
             QPDFWriter writer(pdf, QFile::encodeName(tempName).constData());
-            writer.setStreamDataMode(qpdf_s_preserve);
-            writer.setObjectStreamMode(qpdf_o_preserve);
+            Pl_Flate::setCompressionLevel(1); // the fastest level: saving must not cost more CPU than it has to
+            writer.setStreamDataMode(qpdf_s_compress);
+            // Ink strokes are long lists of numbers. Compressed object streams keep them from making the file, and with it
+            // every later save and reload, several times larger than needed.
+            writer.setObjectStreamMode(qpdf_o_generate);
             writer.write();
         }
     } catch (const std::exception &e) {
